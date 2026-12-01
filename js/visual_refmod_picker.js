@@ -476,6 +476,7 @@ app.registerExtension({
                 { values: ["(none)"] }
             );
             filePickerWidget.serialize = false;
+            if (filePickerWidget.options) filePickerWidget.options.serialize = false;
             node._vrpModMap = { "(none)": null };
 
             node._vrpStepModByDelta = async (delta) => {
@@ -629,6 +630,7 @@ app.registerExtension({
 
             const browseButton = node.addWidget("button", "📁 Select RefMod", null, openBrowser);
             browseButton.serialize = false;
+            if (browseButton.options) browseButton.options.serialize = false;
 
             const modPathWidgetIndex = node.widgets.indexOf(modPathWidget);
             if (modPathWidgetIndex >= 0 && filePickerWidget) {
