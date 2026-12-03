@@ -1,851 +1,302 @@
+/**
+ * Visual H3 RefMod Picker: pick a RefMod by its picture, as FBnodes' Visual
+ * LoRA Picker+.
+ *
+ * The face is one fbui card: the RefMods of the folder last browsed, the
+ * video and audio weights (each shown when the RefMod has that modality),
+ * and the RefMod's preview picture. The stock widgets (mod_path: the RefMod,
+ * relative to models/refmods when inside it; video_weight; audio_weight) stay
+ * hidden and hold the saved values. ← / → step through the folder while the
+ * pointer is over the node.
+ */
+
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { createFileBrowserModal } from "./file_browser.js";
+import { mountCard } from "./fbui/card.js";
+import { button, ICONS } from "./fbui/controls.js";
+import { chainCallback, el } from "./fbui/dom.js";
+import { CAPTION_HEIGHT } from "./fbui/theme.js";
+import { findWidget, hideInputsInDef } from "./fbui/widgets.js";
 
-const PLACEHOLDER_IMAGE_PATH = new URL("./placeholder.png", import.meta.url).href;
-const DEFAULT_PICKER_NODE_SIZE = [240, 480];
-const MIN_PICKER_NODE_WIDTH = 200;
-const PREVIEW_PANEL_OVERLAP_PX = 8;
+const NODE_NAME = "H3RefModVisualPicker";
+const NONE = "(none)";
+const MIN_WIDTH = 240;
+const STAGE_MIN_HEIGHT = 220;
 
-function isTypingTarget(target) {
-    if (!target) return false;
-    const tag = String(target.tagName || "").toUpperCase();
-    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || !!target.isContentEditable;
+const normalizeFsPath = (value) => String(value || "").trim().replace(/\\/g, "/").replace(/\/+/g, "/");
+const isAbsoluteFsPath = (value) => /^(?:[a-zA-Z]:\/|\/)/.test(normalizeFsPath(value));
+const pathsEqual = (a, b) => normalizeFsPath(a).toLowerCase() === normalizeFsPath(b).toLowerCase();
+const basenameOf = (value) => normalizeFsPath(value).split("/").pop();
+const dirnameOf = (value) => {
+    const normalized = normalizeFsPath(value).replace(/\/+$/, "");
+    const i = normalized.lastIndexOf("/");
+    return i > 0 ? normalized.substring(0, i) : "";
+};
+
+// A path inside the refmods root is saved relative to it.
+function relativeToRoot(path, root) {
+    const normalizedPath = normalizeFsPath(path);
+    const normalizedRoot = normalizeFsPath(root).replace(/\/+$/, "");
+    if (!normalizedPath || !normalizedRoot || !isAbsoluteFsPath(normalizedPath)) return normalizedPath;
+    if (pathsEqual(normalizedPath, normalizedRoot)) return "";
+    if (normalizedPath.toLowerCase().startsWith(`${normalizedRoot.toLowerCase()}/`)) return normalizedPath.substring(normalizedRoot.length + 1);
+    return normalizedPath;
 }
 
-let _vrpHoveredNode = null;
-let _vrpArrowListenerInstalled = false;
-
-function isVrpNodeInGraph(node) {
-    if (!node || !app.graph?._nodes) return false;
-    return app.graph._nodes.includes(node);
+function resolveFromRoot(path, root) {
+    const normalizedPath = normalizeFsPath(path);
+    const normalizedRoot = normalizeFsPath(root).replace(/\/+$/, "");
+    if (!normalizedPath || !normalizedRoot || isAbsoluteFsPath(normalizedPath)) return normalizedPath;
+    return `${normalizedRoot}/${normalizedPath}`;
 }
 
-function getActiveVisualRefModPickerNode() {
-    if (_vrpHoveredNode && !_vrpHoveredNode.flags?.collapsed && isVrpNodeInGraph(_vrpHoveredNode)) {
-        return _vrpHoveredNode;
+const hasVisual = (entry) => (entry?.paired_split ? true : typeof entry?.has_visual === "boolean" ? entry.has_visual : entry?.kind !== "audio");
+const hasAudio = (entry) => (entry?.paired_split ? true : typeof entry?.has_audio === "boolean" ? entry.has_audio : entry?.kind === "audio");
+const entryName = (entry) => String(entry?.name || basenameOf(entry?.path) || "");
+
+const current = (node) => {
+    const value = normalizeFsPath(findWidget(node, "mod_path")?.value);
+    return value && value.toLowerCase() !== NONE ? value : "";
+};
+
+async function refmodsRoot() {
+    try {
+        const response = await api.fetchApi("/h3refmods/refmod-browser/root");
+        const data = response.ok ? await response.json() : null;
+        return data?.ok ? data.root : "";
+    } catch {
+        return "";
     }
-    if (_vrpHoveredNode && !isVrpNodeInGraph(_vrpHoveredNode)) {
-        _vrpHoveredNode = null;
-    }
-    return null;
 }
 
-function installVrpArrowNavigation() {
-    if (_vrpArrowListenerInstalled) return;
-    _vrpArrowListenerInstalled = true;
+// { root, mods } of a folder, or null when it cannot be read.
+async function listFolder(path) {
+    try {
+        const response = await api.fetchApi(`/h3refmods/refmod-browser/list${path ? `?${new URLSearchParams({ path })}` : ""}`);
+        return response.ok ? await response.json() : null;
+    } catch {
+        return null;
+    }
+}
 
-    window.addEventListener("keydown", async (event) => {
-        if (event.defaultPrevented) return;
+// The folder to list: the one asked for if it is still there, else the refmods root.
+async function openFolder(node, folder) {
+    const fb = node._fb;
+    fb.root ||= await refmodsRoot();
+    let data = await listFolder(resolveFromRoot(folder, fb.root));
+    if (!data) data = (await listFolder(fb.root)) ?? { mods: [] };
+    fb.root = data.root || fb.root;
+    fb.mods = data.mods || [];
+    const listed = data.current_path || fb.root;
+    node.properties._vrpModDir = pathsEqual(listed, fb.root) ? "" : relativeToRoot(listed, fb.root);
+    const absolute = resolveFromRoot(current(node), fb.root);
+    fb.entry = fb.mods.find((entry) => pathsEqual(entry.path, absolute)) ?? storedEntry(node);
+    showPicture(node);
+}
+
+// The picked RefMod as remembered in the node's properties, when its folder
+// is not the one listed.
+function storedEntry(node) {
+    const path = current(node);
+    if (!path) return null;
+    const props = node.properties;
+    return {
+        path: resolveFromRoot(path, node._fb.root),
+        preview_path: resolveFromRoot(props._vrpPreviewPath || "", node._fb.root),
+        paired_split: Boolean(props._vrpPairedSplit),
+        has_visual: typeof props._vrpHasVisual === "boolean" ? props._vrpHasVisual : true,
+        has_audio: typeof props._vrpHasAudio === "boolean" ? props._vrpHasAudio : true,
+    };
+}
+
+async function showPicture(node) {
+    const fb = node._fb;
+    const request = ++fb.request;
+    fb.picture = null;
+    fb.card.refresh();
+    const preview = fb.entry && hasVisual(fb.entry) ? fb.entry.preview_path : "";
+    if (!preview) return;
+    const picture = new Image();
+    picture.onload = () => {
+        if (request !== fb.request) return;
+        fb.picture = picture;
+        fb.card.refresh();
+    };
+    picture.src = api.apiURL(`/h3refmods/refmod-browser/file?${new URLSearchParams({ path: preview })}`);
+}
+
+function pick(node, entry) {
+    const fb = node._fb;
+    const props = node.properties;
+    fb.entry = entry?.path ? entry : null;
+    props._vrpPreviewPath = relativeToRoot(fb.entry?.preview_path || "", fb.root);
+    props._vrpPairedSplit = Boolean(fb.entry?.paired_split);
+    props._vrpHasVisual = fb.entry ? hasVisual(fb.entry) : true;
+    props._vrpHasAudio = fb.entry ? hasAudio(fb.entry) : true;
+    fb.card.setWidget("mod_path", relativeToRoot(fb.entry?.path || "", fb.root));
+    showPicture(node);
+}
+
+async function openBrowser(node) {
+    const fb = node._fb;
+    fb.root ||= await refmodsRoot();
+    const value = current(node);
+    const initialPath = resolveFromRoot(node.properties._vrpModDir || dirnameOf(value), fb.root) || fb.root;
+    // The shared file browser (as in FBnodes), kept to models/refmods.
+    createFileBrowserModal("", async (absPath) => {
+        await openFolder(node, dirnameOf(absPath));
+        pick(node, fb.mods.find((entry) => pathsEqual(entry.path, absPath)) ?? { path: absPath });
+    }, "input", {
+        initialPath,
+        selectedAbsPath: value ? resolveFromRoot(value, fb.root) : "",
+        places: [{ label: "RefMods", title: "The models/refmods folder", path: refmodsRoot }],
+        custom: null,
+        canDelete: false,
+        allowedTypes: ["other"],
+        filterTypeOptions: ["other"],
+        defaultFilter: "other",
+    });
+}
+
+function step(node, direction) {
+    const { mods, entry } = node._fb;
+    if (mods.length < 2) return false;
+    const index = mods.findIndex((item) => pathsEqual(item.path, entry?.path));
+    const next = index < 0 ? (direction > 0 ? 0 : mods.length - 1) : (index + direction + mods.length) % mods.length;
+    pick(node, mods[next]);
+    return true;
+}
+
+// The RefMod list: the folder's RefMods by name, the picked one kept even
+// when it lives elsewhere.
+function refmodControl(node) {
+    const fb = node._fb;
+    const field = el("div", "fbui-field");
+    const select = el("select", "fbui-select");
+    select.addEventListener("change", () => pick(node, select.value === NONE ? null : fb.mods.find((entry) => entry.path === select.value) ?? fb.entry));
+    field.append(select, button("", { icon: ICONS.folder, title: "Browse for a RefMod", onClick: () => openBrowser(node) }));
+    let shown = "";
+    return {
+        element: field,
+        sync() {
+            const entries = [...fb.mods];
+            if (fb.entry && !entries.some((entry) => pathsEqual(entry.path, fb.entry.path))) entries.push(fb.entry);
+            const key = entries.map((entry) => entry.path).join("\n");
+            if (key !== shown) {
+                shown = key;
+                select.replaceChildren(
+                    Object.assign(el("option", "", NONE), { value: NONE }),
+                    ...entries.map((entry) => Object.assign(el("option", "", entryName(entry)), { value: entry.path, title: entry.path })),
+                );
+            }
+            const value = entries.find((entry) => pathsEqual(entry.path, fb.entry?.path))?.path;
+            select.value = value ?? NONE;
+            select.title = value || "No RefMod selected";
+        },
+    };
+}
+
+function picturePanel(node) {
+    const fb = node._fb;
+    const stage = el("div", "fbui-stage");
+    const empty = el("div", "fbui-stage-empty");
+    const img = el("img");
+    img.draggable = false;
+    stage.append(img, empty);
+    stage.style.cursor = "pointer";
+    stage.title = "Click to browse for a RefMod";
+    stage.addEventListener("click", () => openBrowser(node));
+    return {
+        element: stage,
+        sync() {
+            const has = Boolean(fb.picture);
+            img.hidden = !has;
+            if (has && img.src !== fb.picture.src) img.src = fb.picture.src;
+            empty.textContent = has ? "" : !fb.entry ? "Click to pick a RefMod" : hasVisual(fb.entry) ? "No picture for this RefMod" : "Audio-only RefMod";
+        },
+    };
+}
+
+// The footnote: which RefMod, and the size of its picture.
+function captionPanel(node) {
+    const fb = node._fb;
+    const caption = el("div", "fbui-caption");
+    return {
+        element: caption,
+        sync() {
+            if (!fb.entry) {
+                caption.textContent = "—";
+                return;
+            }
+            const name = entryName(fb.entry);
+            caption.textContent = fb.picture ? `${name} · ${fb.picture.naturalWidth} × ${fb.picture.naturalHeight}` : name;
+            caption.title = fb.entry.path;
+        },
+    };
+}
+
+// ← / → step through the folder while the pointer is over a picker.
+let hovered = null;
+function installArrowKeys() {
+    window.addEventListener("keydown", (event) => {
+        if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-        if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
-        if (isTypingTarget(event.target)) return;
-
-        const node = getActiveVisualRefModPickerNode();
-        if (!node || typeof node._vrpStepModByDelta !== "function") return;
-
-        const direction = event.key === "ArrowRight" ? 1 : -1;
-        const handled = await node._vrpStepModByDelta(direction);
-        if (!handled) return;
+        if (/^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName ?? "") || event.target?.isContentEditable) return;
+        if (!hovered?.graph || hovered.flags?.collapsed) return;
+        if (!step(hovered, event.key === "ArrowRight" ? 1 : -1)) return;
         event.preventDefault();
         event.stopPropagation();
     }, true);
 }
 
-function hideWidget(widget) {
-    if (!widget) return;
-    widget.hidden = true;
-    widget.computeSize = () => [0, -4];
-    if (widget.inputEl) widget.inputEl.style.display = "none";
-}
+function setupNode(node) {
+    node.properties ??= {};
+    const fb = { request: 0, root: "", mods: [], entry: null, picture: null, configured: false };
+    node._fb = fb;
 
-function setDynamicWidgetVisible(widget, visible) {
-    if (!widget) return;
-    if (!widget._vrpVisibilityWrapped) {
-        widget._vrpVisibilityWrapped = true;
-        widget._vrpBaseComputeSize = widget.computeSize;
-        widget.computeSize = function (...args) {
-            if (widget._vrpHidden) {
-                return [0, -4];
-            }
-            if (typeof widget._vrpBaseComputeSize === "function") {
-                return widget._vrpBaseComputeSize.apply(this, args);
-            }
-            return [MIN_PICKER_NODE_WIDTH, Number(LiteGraph?.NODE_WIDGET_HEIGHT || 24)];
-        };
-    }
-    if (typeof widget._vrpOriginalDisplay === "undefined" && widget.inputEl) {
-        widget._vrpOriginalDisplay = widget.inputEl.style.display;
-    }
-    widget._vrpHidden = !visible;
-    widget.hidden = !visible;
-    if (widget.inputEl) {
-        widget.inputEl.style.display = visible ? (widget._vrpOriginalDisplay || "") : "none";
-    }
-}
-
-function refreshPickerLayout(node) {
-    if (Array.isArray(node.size) && node.size[0] < MIN_PICKER_NODE_WIDTH) {
-        node.size[0] = MIN_PICKER_NODE_WIDTH;
-    }
-    node.setDirtyCanvas(true, true);
-    app.graph?.setDirtyCanvas(true, true);
-}
-
-function estimatePreviewHeight(node, domWidget) {
-    const nodeHeight = Math.max(Number(node?.size?.[1]) || DEFAULT_PICKER_NODE_SIZE[1], 320);
-    const titleHeight = Number(LiteGraph?.NODE_TITLE_HEIGHT || 30);
-    const topBottomPadding = 16;
-    const widgets = Array.isArray(node?.widgets) ? node.widgets : [];
-    let occupied = 0;
-    for (const widget of widgets) {
-        if (!widget || widget === domWidget) continue;
-        const size = typeof widget.computeSize === "function"
-            ? widget.computeSize(node.size?.[0] || MIN_PICKER_NODE_WIDTH)
-            : null;
-        const height = Array.isArray(size) ? Number(size[1]) || 0 : 0;
-        if (height > 0) {
-            occupied += height;
-        }
-    }
-    return Math.max(120, nodeHeight - titleHeight - topBottomPadding - occupied);
-}
-
-function basenameForDisplay(value) {
-    const normalized = String(value || "").replace(/\\/g, "/");
-    const i = normalized.lastIndexOf("/");
-    return i >= 0 ? normalized.substring(i + 1) : normalized;
-}
-
-function entryDisplayName(entry) {
-    return String(entry?.name || basenameForDisplay(entry?.path || "") || "");
-}
-
-function dirnameForPath(value) {
-    const normalized = String(value || "").replace(/\\/g, "/").replace(/\/+$/, "");
-    const i = normalized.lastIndexOf("/");
-    return i > 0 ? normalized.substring(0, i) : "";
-}
-
-function normalizeSelectedModPath(value) {
-    const path = String(value || "").trim();
-    return path && path.toLowerCase() !== "(none)" ? path : "";
-}
-
-function normalizeFsPath(value) {
-    return String(value || "").trim().replace(/\\/g, "/").replace(/\/+/g, "/");
-}
-
-function isAbsoluteFsPath(value) {
-    return /^(?:[a-zA-Z]:\/|\/)/.test(normalizeFsPath(value));
-}
-
-function relativePathFromRoot(path, root) {
-    const normalizedPath = normalizeFsPath(path);
-    const normalizedRoot = normalizeFsPath(root).replace(/\/+$/, "");
-    if (!normalizedPath) return "";
-    if (!normalizedRoot || !isAbsoluteFsPath(normalizedPath)) return normalizedPath;
-    const lowerPath = normalizedPath.toLowerCase();
-    const lowerRoot = normalizedRoot.toLowerCase();
-    if (lowerPath === lowerRoot) return "";
-    if (lowerPath.startsWith(`${lowerRoot}/`)) {
-        return normalizedPath.substring(normalizedRoot.length + 1);
-    }
-    return normalizedPath;
-}
-
-function resolvePathFromRoot(path, root) {
-    const normalizedPath = normalizeFsPath(path);
-    const normalizedRoot = normalizeFsPath(root).replace(/\/+$/, "");
-    if (!normalizedPath) return "";
-    if (!normalizedRoot || isAbsoluteFsPath(normalizedPath)) return normalizedPath;
-    return `${normalizedRoot}/${normalizedPath}`.replace(/\/+/g, "/");
-}
-
-function buildPreviewUrl(path) {
-    if (!path) return PLACEHOLDER_IMAGE_PATH;
-    return api.apiURL(`/h3refmods/refmod-browser/file?path=${encodeURIComponent(path)}`);
-}
-
-function entryHasVisual(entry) {
-    if (!entry) return true;
-    if (entry.paired_split) return true;
-    if (typeof entry.has_visual === "boolean") return entry.has_visual;
-    return entry.kind !== "audio";
-}
-
-function entryHasAudio(entry) {
-    if (!entry) return true;
-    if (entry.paired_split) return true;
-    if (typeof entry.has_audio === "boolean") return entry.has_audio;
-    return entry.kind === "audio";
-}
-
-function installPreviewFallback(img) {
-    if (!img || img.dataset.vrpFallbackInstalled === "1") return img;
-    img.dataset.vrpFallbackInstalled = "1";
-    img.addEventListener("error", () => {
-        if (img.src === PLACEHOLDER_IMAGE_PATH) return;
-        img.src = PLACEHOLDER_IMAGE_PATH;
+    const visual = (_values, n) => n.properties._vrpHasVisual !== false;
+    const audio = (_values, n) => n.properties._vrpHasAudio !== false;
+    fb.card = mountCard(node, {
+        minWidth: MIN_WIDTH,
+        rows: [
+            { label: "RefMod", control: refmodControl, widgets: ["mod_path"] },
+            { widget: "video_weight", label: "Video", when: visual },
+            { widget: "audio_weight", label: "Audio", when: audio },
+            { panel: picturePanel, grow: true, height: STAGE_MIN_HEIGHT },
+            { panel: captionPanel, height: CAPTION_HEIGHT },
+        ],
     });
-    return img;
-}
 
-function normalizePathKey(value) {
-    return String(value || "").replace(/\\/g, "/").replace(/\/+/g, "/").toLowerCase();
-}
+    const card = fb.card.root;
+    card.addEventListener("pointerenter", () => { hovered = node; });
+    card.addEventListener("pointerleave", () => { if (hovered === node) hovered = null; });
+    chainCallback(node, "onMouseEnter", () => { hovered = node; });
+    chainCallback(node, "onMouseLeave", () => { if (hovered === node) hovered = null; });
+    chainCallback(node, "onRemoved", () => { if (hovered === node) hovered = null; });
 
-function pathsEqual(a, b) {
-    return normalizePathKey(a) === normalizePathKey(b);
-}
-
-async function getRefModsRoot() {
-    try {
-        const resp = await api.fetchApi("/h3refmods/refmod-browser/root");
-        if (!resp.ok) return "";
-        const data = await resp.json();
-        return data.ok ? data.root : "";
-    } catch (err) {
-        console.warn("[VisualRefModPicker] Could not get refmods root:", err);
-        return "";
-    }
-}
-
-async function listBrowserFolder(path) {
-    const query = path ? `?path=${encodeURIComponent(path)}` : "";
-    const resp = await api.fetchApi(`/h3refmods/refmod-browser/list${query}`);
-    if (!resp.ok) {
-        let msg = `Request failed (${resp.status})`;
-        try {
-            const err = await resp.json();
-            if (err?.error) msg = err.error;
-        } catch {
-            // ignore
-        }
-        throw new Error(msg);
-    }
-    return await resp.json();
+    const restore = () => openFolder(node, node.properties._vrpModDir || dirnameOf(current(node)));
+    chainCallback(node, "onConfigure", () => {
+        fb.configured = true;
+        restore();
+    });
+    queueMicrotask(() => {
+        if (fb.configured) return;
+        node.setSize([Math.max(MIN_WIDTH, node.size[0]), Math.max(480, node.size[1])]);
+        restore();
+    });
 }
 
 app.registerExtension({
     name: "H3RefModPicker.VisualRefModPicker",
-
-    async beforeRegisterNodeDef(nodeType, nodeData) {
-        if (nodeData?.name !== "H3RefModVisualPicker") return;
-
-        const onNodeCreated = nodeType.prototype.onNodeCreated;
-        nodeType.prototype.onNodeCreated = function () {
-            const result = onNodeCreated?.apply(this, arguments);
-            const node = this;
-            if (!node.properties) node.properties = {};
-            node._configuredFromWorkflow = false;
-
-            const modPathWidget = node.widgets?.find((w) => w.name === "mod_path");
-            const strengthWidget = node.widgets?.find((w) => w.name === "video_weight")
-                || node.widgets?.find((w) => w.name === "strength");
-            const audioStrengthWidget = node.widgets?.find((w) => w.name === "audio_weight")
-                || node.widgets?.find((w) => w.name === "audio_strength");
-
-            const panel = document.createElement("div");
-            panel.style.cssText = `
-                display: flex;
-                flex-direction: column;
-                width: 100%;
-                height: 100%;
-                box-sizing: border-box;
-                gap: 2px;
-                overflow: hidden;
-                background: transparent;
-            `;
-
-            const previewBox = document.createElement("div");
-            previewBox.style.cssText = `
-                position: relative;
-                flex: 1;
-                min-height: 80px;
-                width: 100%;
-                border-radius: 10px;
-                background: rgba(34, 39, 48, 0.98);
-                border: 1px solid rgba(78, 90, 108, 0.72);
-                overflow: hidden;
-                box-sizing: border-box;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                padding: 2px 4px 4px;
-            `;
-
-            const portraitFrame = document.createElement("div");
-            portraitFrame.style.cssText = `
-                position: relative;
-                height: 100%;
-                width: auto;
-                max-width: 100%;
-                max-height: 100%;
-                aspect-ratio: 3 / 4;
-                border-radius: 8px;
-                overflow: hidden;
-                background: rgba(0, 0, 0, 0.5);
-                flex: 0 1 auto;
-            `;
-
-            const img = document.createElement("img");
-            img.draggable = false;
-            installPreviewFallback(img);
-            img.src = PLACEHOLDER_IMAGE_PATH;
-            img.style.cssText = `
-                position: absolute;
-                inset: 0;
-                width: 100%;
-                height: 100%;
-                object-fit: cover;
-                object-position: center center;
-                display: block;
-                user-select: none;
-                pointer-events: none;
-                -webkit-user-drag: none;
-            `;
-
-            const emptyLabel = document.createElement("div");
-            emptyLabel.textContent = "No RefMod selected";
-            emptyLabel.style.cssText = `
-                position: absolute;
-                inset: 0;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                text-align: center;
-                font-size: 11px;
-                color: rgba(178, 191, 208, 0.92);
-                background: rgba(0, 0, 0, 0.25);
-                border-radius: 10px;
-                pointer-events: none;
-            `;
-
-            portraitFrame.appendChild(img);
-            portraitFrame.appendChild(emptyLabel);
-            previewBox.appendChild(portraitFrame);
-
-            const clickCatcher = document.createElement("div");
-            clickCatcher.style.cssText = `
-                position: absolute;
-                inset: 0;
-                cursor: pointer;
-                background: transparent;
-            `;
-            previewBox.appendChild(clickCatcher);
-
-            previewBox.addEventListener("wheel", (event) => {
-                const canvas = app.canvas?.canvas || document.querySelector("canvas.lgraphcanvas");
-                if (!canvas) return;
-                const forwarded = new WheelEvent("wheel", {
-                    bubbles: true,
-                    cancelable: true,
-                    clientX: event.clientX,
-                    clientY: event.clientY,
-                    deltaX: event.deltaX,
-                    deltaY: event.deltaY,
-                    deltaZ: event.deltaZ,
-                    deltaMode: event.deltaMode,
-                    ctrlKey: event.ctrlKey,
-                    shiftKey: event.shiftKey,
-                    altKey: event.altKey,
-                    metaKey: event.metaKey,
-                });
-                canvas.dispatchEvent(forwarded);
-            }, { passive: true });
-            panel.appendChild(previewBox);
-
-            const domWidget = node.addDOMWidget("vrp_preview", "div", panel, {
-                serialize: false,
-                hideOnZoom: false,
-            });
-            domWidget.getHeight = () => estimatePreviewHeight(node, domWidget);
-
-            const strengthWidgetIndex = node.widgets.indexOf(strengthWidget);
-            const audioStrengthWidgetIndex = node.widgets.indexOf(audioStrengthWidget);
-            const numericStrengthWidget = node.addWidget(
-                "number",
-                "video_weight",
-                strengthWidget?.value != null ? Number(strengthWidget.value) : 1.0,
-                (v) => {
-                    if (strengthWidget) strengthWidget.value = Number(v);
-                    node.setDirtyCanvas(true, true);
-                },
-                {
-                    min: strengthWidget?.options?.min != null ? Number(strengthWidget.options.min) : 0,
-                    max: strengthWidget?.options?.max != null ? Number(strengthWidget.options.max) : 10,
-                    step: strengthWidget?.options?.step != null ? Number(strengthWidget.options.step) : 0.01,
-                    precision: 2,
-                }
-            );
-            numericStrengthWidget.serialize = false;
-
-            const numericAudioStrengthWidget = node.addWidget(
-                "number",
-                "audio_weight",
-                audioStrengthWidget?.value != null ? Number(audioStrengthWidget.value) : 1.0,
-                (v) => {
-                    if (audioStrengthWidget) audioStrengthWidget.value = Number(v);
-                    node.setDirtyCanvas(true, true);
-                },
-                {
-                    min: audioStrengthWidget?.options?.min != null ? Number(audioStrengthWidget.options.min) : 0,
-                    max: audioStrengthWidget?.options?.max != null ? Number(audioStrengthWidget.options.max) : 10,
-                    step: audioStrengthWidget?.options?.step != null ? Number(audioStrengthWidget.options.step) : 0.01,
-                    precision: 2,
-                }
-            );
-            numericAudioStrengthWidget.serialize = false;
-
-            const normalizedStrengthValue = (value, fallback = 1.0) => {
-                const parsed = Number(value);
-                return Number.isFinite(parsed) ? parsed : fallback;
-            };
-
-            const syncNumericStrength = () => {
-                const fallback = normalizedStrengthValue(numericStrengthWidget?.value, 1.0);
-                const next = normalizedStrengthValue(strengthWidget?.value, fallback);
-                numericStrengthWidget.value = next;
-                if (strengthWidget) strengthWidget.value = next;
-            };
-
-            const syncNumericAudioStrength = () => {
-                const fallback = normalizedStrengthValue(numericAudioStrengthWidget?.value, 1.0);
-                const next = normalizedStrengthValue(audioStrengthWidget?.value, fallback);
-                numericAudioStrengthWidget.value = next;
-                if (audioStrengthWidget) audioStrengthWidget.value = next;
-            };
-
-            if (strengthWidget) {
-                const originalStrengthCb = strengthWidget.callback;
-                strengthWidget.callback = function () {
-                    syncNumericStrength();
-                    if (originalStrengthCb) return originalStrengthCb.apply(this, arguments);
-                };
-            }
-            if (audioStrengthWidget) {
-                const originalAudioStrengthCb = audioStrengthWidget.callback;
-                audioStrengthWidget.callback = function () {
-                    syncNumericAudioStrength();
-                    if (originalAudioStrengthCb) return originalAudioStrengthCb.apply(this, arguments);
-                };
-            }
-            syncNumericStrength();
-            syncNumericAudioStrength();
-
-            if (strengthWidget) hideWidget(strengthWidget);
-            if (audioStrengthWidget) hideWidget(audioStrengthWidget);
-            if (modPathWidget) hideWidget(modPathWidget);
-
-            const applyModalityVisibility = (entry) => {
-                const hasVisual = entryHasVisual(entry);
-                const hasAudio = entryHasAudio(entry);
-                setDynamicWidgetVisible(numericStrengthWidget, hasVisual);
-                setDynamicWidgetVisible(numericAudioStrengthWidget, hasAudio);
-                node.properties._vrpHasVisual = hasVisual;
-                node.properties._vrpHasAudio = hasAudio;
-                refreshPickerLayout(node);
-            };
-
-            const storedPreviewEntry = (path) => {
-                if (!path) return null;
-                return {
-                    path,
-                    preview_path: node.properties?._vrpPreviewPath || "",
-                    paired_split: Boolean(node.properties?._vrpPairedSplit),
-                    has_visual: typeof node.properties?._vrpHasVisual === "boolean"
-                        ? node.properties._vrpHasVisual
-                        : true,
-                    has_audio: typeof node.properties?._vrpHasAudio === "boolean"
-                        ? node.properties._vrpHasAudio
-                        : true,
-                };
-            };
-
-            applyModalityVisibility(null);
-
-            let filePickerWidget = node.addWidget(
-                "combo",
-                "mod",
-                "(none)",
-                (label) => {
-                    const selected = node._vrpModMap?.[label] || null;
-                    setSelection(selected);
-                },
-                { values: ["(none)"] }
-            );
-            filePickerWidget.serialize = false;
-            if (filePickerWidget.options) filePickerWidget.options.serialize = false;
-            node._vrpModMap = { "(none)": null };
-
-            node._vrpStepModByDelta = async (delta) => {
-                const direction = delta >= 0 ? 1 : -1;
-                const labels = Array.isArray(filePickerWidget?.options?.values)
-                    ? filePickerWidget.options.values.filter((label) => label !== "(none)")
-                    : [];
-                if (labels.length <= 1) return false;
-
-                const currentLabel = String(filePickerWidget?.value || "");
-                const currentIndex = labels.indexOf(currentLabel);
-
-                let nextIndex;
-                if (currentIndex < 0) {
-                    nextIndex = direction > 0 ? 0 : labels.length - 1;
-                } else {
-                    nextIndex = (currentIndex + direction + labels.length) % labels.length;
-                }
-
-                const nextLabel = labels[nextIndex];
-                if (!nextLabel) return false;
-
-                filePickerWidget.value = nextLabel;
-                if (typeof filePickerWidget.callback === "function") {
-                    filePickerWidget.callback(nextLabel);
-                } else {
-                    const nextEntry = node._vrpModMap?.[nextLabel] || null;
-                    setSelection(nextEntry);
-                }
-                return true;
-            };
-
-            installVrpArrowNavigation();
-
-            const loadPreview = async (entry) => {
-                applyModalityVisibility(entry);
-                if (!entry || !entry.path) {
-                    emptyLabel.textContent = "No RefMod selected";
-                    img.removeAttribute("src");
-                    img.style.display = "none";
-                    emptyLabel.style.display = "flex";
-                    return;
-                }
-                if (!entryHasVisual(entry)) {
-                    emptyLabel.textContent = "Audio-only RefMod";
-                    img.style.display = "block";
-                    img.src = PLACEHOLDER_IMAGE_PATH;
-                    emptyLabel.style.display = "flex";
-                    return;
-                }
-                img.style.display = "block";
-                emptyLabel.style.display = "none";
-                img.src = entry.preview_path ? buildPreviewUrl(entry.preview_path) : PLACEHOLDER_IMAGE_PATH;
-            };
-
-            const setSelection = (entry) => {
-                const selected = entry && entry.path ? entry : null;
-                const rootPath = node._vrpRoot || "";
-                const absoluteValue = selected?.path || "";
-                const storedValue = relativePathFromRoot(absoluteValue, rootPath);
-                if (modPathWidget) modPathWidget.value = storedValue;
-                const label = Object.keys(node._vrpModMap || {}).find((key) => pathsEqual(node._vrpModMap[key]?.path, absoluteValue));
-                if (filePickerWidget) filePickerWidget.value = label || "(none)";
-                node.properties._vrpModPath = storedValue;
-                node.properties._vrpModDir = selected?.path ? dirnameForPath(storedValue) : (node.properties._vrpModDir || "");
-                node.properties._vrpPreviewPath = relativePathFromRoot(selected?.preview_path || "", rootPath);
-                node.properties._vrpPairedSplit = Boolean(selected?.paired_split);
-                node.properties._vrpHasVisual = selected ? entryHasVisual(selected) : true;
-                node.properties._vrpHasAudio = selected ? entryHasAudio(selected) : true;
-                void loadPreview(selected);
-                node.setDirtyCanvas(true, true);
-            };
-
-            const refreshPickerOptions = async (folderPath, preferredPath = null) => {
-                let requestedFolderPath = folderPath || "";
-                let fallbackRoot = node._vrpRoot || await getRefModsRoot();
-                if (!requestedFolderPath) {
-                    requestedFolderPath = fallbackRoot;
-                }
-                if (!requestedFolderPath) return;
-
-                let data;
-                try {
-                    data = await listBrowserFolder(requestedFolderPath);
-                } catch (err) {
-                    fallbackRoot = fallbackRoot || await getRefModsRoot();
-                    if (!fallbackRoot || pathsEqual(requestedFolderPath, fallbackRoot)) {
-                        throw err;
-                    }
-                    console.warn("[VisualRefModPicker] Restored folder missing, falling back to refmods root:", requestedFolderPath, err);
-                    requestedFolderPath = fallbackRoot;
-                    data = await listBrowserFolder(requestedFolderPath);
-                    node.properties._vrpModDir = "";
-                }
-
-                node._vrpRoot = data.root || node._vrpRoot || "";
-                if (pathsEqual(requestedFolderPath, node._vrpRoot || "")) {
-                    node.properties._vrpModDir = "";
-                } else {
-                    node.properties._vrpModDir = relativePathFromRoot(requestedFolderPath, node._vrpRoot || data.root || "");
-                }
-                const labels = ["(none)"];
-                const map = { "(none)": null };
-                const used = new Set(labels);
-                for (const entry of data.mods || []) {
-                    const base = entryDisplayName(entry) || entry.name;
-                    let label = base;
-                    let idx = 2;
-                    while (used.has(label)) {
-                        label = `${base} (${idx++})`;
-                    }
-                    used.add(label);
-                    labels.push(label);
-                    map[label] = entry;
-                }
-                node._vrpModMap = map;
-                if (filePickerWidget) filePickerWidget.options.values = labels;
-                const desiredPath = preferredPath != null ? preferredPath : (modPathWidget?.value || "");
-                const desiredAbsolutePath = resolvePathFromRoot(desiredPath, node._vrpRoot || data.root || "");
-                const desiredLabel = Object.keys(map).find((key) => pathsEqual(map[key]?.path, desiredAbsolutePath));
-                if (filePickerWidget) filePickerWidget.value = desiredLabel || "(none)";
-                return desiredLabel ? map[desiredLabel] : null;
-            };
-
-            const openBrowser = async () => {
-                const root = await getRefModsRoot();
-                node._vrpRoot = root || node._vrpRoot || "";
-                const current = node.properties?._vrpModPath || modPathWidget?.value || "";
-                const initialPath = resolvePathFromRoot(
-                    node.properties?._vrpModDir || dirnameForPath(current),
-                    node._vrpRoot || root
-                ) || root;
-                // The shared file browser (as in FBnodes), kept to models/refmods.
-                createFileBrowserModal("", async (absPath) => {
-                    node.properties._vrpModDir = dirnameForPath(
-                        relativePathFromRoot(absPath, node._vrpRoot || root)
-                    );
-                    const entry = await refreshPickerOptions(node.properties._vrpModDir, absPath);
-                    setSelection(entry ?? { path: absPath });
-                }, "input", {
-                    initialPath,
-                    selectedAbsPath: current ? resolvePathFromRoot(current, node._vrpRoot || root) : "",
-                    places: [{ label: "RefMods", title: "The models/refmods folder", path: getRefModsRoot }],
-                    custom: null,
-                    canDelete: false,
-                    allowedTypes: ["other"],
-                    filterTypeOptions: ["other"],
-                    defaultFilter: "other",
-                });
-            };
-
-            const browseButton = node.addWidget("button", "📁 Select RefMod", null, openBrowser);
-            browseButton.serialize = false;
-            if (browseButton.options) browseButton.options.serialize = false;
-
-            const modPathWidgetIndex = node.widgets.indexOf(modPathWidget);
-            if (modPathWidgetIndex >= 0 && filePickerWidget) {
-                const pickerIndex = node.widgets.indexOf(filePickerWidget);
-                if (pickerIndex >= 0) {
-                    node.widgets.splice(pickerIndex, 1);
-                    node.widgets.splice(modPathWidgetIndex + 1, 0, filePickerWidget);
-                }
-                const buttonIndex = node.widgets.indexOf(browseButton);
-                if (buttonIndex >= 0) {
-                    node.widgets.splice(buttonIndex, 1);
-                    node.widgets.splice(modPathWidgetIndex + 2, 0, browseButton);
-                }
-                const previewIndex = node.widgets.indexOf(domWidget);
-                if (previewIndex >= 0) {
-                    node.widgets.splice(previewIndex, 1);
-                    node.widgets.splice(modPathWidgetIndex + 3, 0, domWidget);
-                }
-            }
-
-            if (strengthWidgetIndex >= 0 && numericStrengthWidget) {
-                const numericIndex = node.widgets.indexOf(numericStrengthWidget);
-                if (numericIndex >= 0) {
-                    node.widgets.splice(numericIndex, 1);
-                    node.widgets.splice(strengthWidgetIndex + 1, 0, numericStrengthWidget);
-                }
-            }
-            if (audioStrengthWidgetIndex >= 0 && numericAudioStrengthWidget) {
-                const numericAudioIndex = node.widgets.indexOf(numericAudioStrengthWidget);
-                if (numericAudioIndex >= 0) {
-                    node.widgets.splice(numericAudioIndex, 1);
-                    node.widgets.splice(audioStrengthWidgetIndex + 1, 0, numericAudioStrengthWidget);
-                }
-            }
-
-            if (filePickerWidget && browseButton) {
-                const pickerIndex = node.widgets.indexOf(filePickerWidget);
-                const buttonIndex = node.widgets.indexOf(browseButton);
-                if (pickerIndex >= 0 && buttonIndex >= 0) {
-                    node.widgets.splice(buttonIndex, 1);
-                    node.widgets.splice(pickerIndex + 1, 0, browseButton);
-                }
-            }
-
-            clickCatcher.addEventListener("click", async (event) => {
-                event.stopPropagation();
-                await openBrowser();
-            });
-
-            const onMouseMove = node.onMouseMove;
-            node.onMouseMove = function () {
-                _vrpHoveredNode = this;
-                return onMouseMove?.apply(this, arguments);
-            };
-
-            const onMouseEnter = node.onMouseEnter;
-            node.onMouseEnter = function () {
-                _vrpHoveredNode = this;
-                return onMouseEnter?.apply(this, arguments);
-            };
-
-            const onMouseLeave = node.onMouseLeave;
-            node.onMouseLeave = function () {
-                if (_vrpHoveredNode === this) {
-                    _vrpHoveredNode = null;
-                }
-                return onMouseLeave?.apply(this, arguments);
-            };
-
-            if (previewBox) {
-                previewBox.addEventListener("mouseenter", () => {
-                    _vrpHoveredNode = node;
-                });
-                previewBox.addEventListener("mouseleave", () => {
-                    if (_vrpHoveredNode === node) {
-                        _vrpHoveredNode = null;
-                    }
-                });
-            }
-
-            const originalSerialize = node.serialize;
-            node.serialize = function () {
-                const rootPath = node._vrpRoot || "";
-                const serializedModPath = normalizeSelectedModPath(
-                    relativePathFromRoot(node.properties?._vrpModPath || modPathWidget?.value || "", rootPath)
-                );
-                if (modPathWidget) {
-                    modPathWidget.value = serializedModPath;
-                }
-                node.properties._vrpModPath = serializedModPath;
-                if (serializedModPath) {
-                    node.properties._vrpModDir = dirnameForPath(serializedModPath);
-                }
-                node.properties._vrpPreviewPath = relativePathFromRoot(node.properties?._vrpPreviewPath || "", rootPath);
-                if (strengthWidget && numericStrengthWidget) {
-                    strengthWidget.value = normalizedStrengthValue(
-                        numericStrengthWidget.value,
-                        normalizedStrengthValue(strengthWidget.value, 1.0)
-                    );
-                    numericStrengthWidget.value = strengthWidget.value;
-                }
-                if (audioStrengthWidget && numericAudioStrengthWidget) {
-                    audioStrengthWidget.value = normalizedStrengthValue(
-                        numericAudioStrengthWidget.value,
-                        normalizedStrengthValue(audioStrengthWidget.value, 1.0)
-                    );
-                    numericAudioStrengthWidget.value = audioStrengthWidget.value;
-                }
-                return originalSerialize ? originalSerialize.apply(this, arguments) : undefined;
-            };
-
-            const oldOnResize = node.onResize;
-            node.onResize = function (size) {
-                const res = oldOnResize?.apply(this, arguments);
-                if (size) {
-                    if (size[0] < 200) size[0] = 200;
-                    if (size[1] < 320) size[1] = 320;
-                }
-                return res;
-            };
-
-            const origDraw = domWidget.draw;
-            domWidget.draw = function (ctx, n) {
-                if (typeof origDraw === "function") origDraw.apply(this, arguments);
-                if (!panel || n.flags?.collapsed) return;
-                panel.style.setProperty("width", (n.size[0] - 18) + "px", "important");
-                panel.style.setProperty("left", "0px", "important");
-                panel.style.setProperty("margin", "0px", "important");
-                panel.style.setProperty("padding", "0 4px 4px", "important");
-                panel.style.setProperty("height", `calc(100% + ${PREVIEW_PANEL_OVERLAP_PX}px)`, "important");
-                panel.style.setProperty("transform", `translateY(-${PREVIEW_PANEL_OVERLAP_PX}px)`, "important");
-                panel.style.setProperty("transform-origin", "top left", "important");
-                panel.style.setProperty("box-sizing", "border-box", "important");
-                panel.style.setProperty("overflow", "visible", "important");
-            };
-
-            const onConfigure = node.onConfigure;
-            node.onConfigure = async function (info) {
-                node._configuredFromWorkflow = true;
-                node.properties._configuredFromWorkflow = true;
-                const res = onConfigure?.apply(this, arguments);
-                if (info && info.widgets_values) {
-                    if (strengthWidget) {
-                        const idx = this.widgets.indexOf(strengthWidget);
-                        if (idx >= 0 && info.widgets_values[idx] !== undefined && info.widgets_values[idx] !== null) {
-                            strengthWidget.value = normalizedStrengthValue(info.widgets_values[idx], 1.0);
-                        }
-                    }
-                    if (audioStrengthWidget) {
-                        const idx = this.widgets.indexOf(audioStrengthWidget);
-                        if (idx >= 0 && info.widgets_values[idx] !== undefined && info.widgets_values[idx] !== null) {
-                            audioStrengthWidget.value = normalizedStrengthValue(info.widgets_values[idx], 1.0);
-                        }
-                    }
-                }
-                if (strengthWidget && !Number.isFinite(Number(strengthWidget.value))) {
-                    strengthWidget.value = 1.0;
-                }
-                if (audioStrengthWidget && !Number.isFinite(Number(audioStrengthWidget.value))) {
-                    audioStrengthWidget.value = 1.0;
-                }
-                syncNumericStrength();
-                syncNumericAudioStrength();
-
-                const restoredPath = normalizeSelectedModPath(
-                    modPathWidget?.value || node.properties?._vrpModPath || ""
-                );
-                if (modPathWidget) {
-                    modPathWidget.value = restoredPath;
-                }
-                node.properties._vrpModPath = restoredPath;
-                if (restoredPath) {
-                    node.properties._vrpModDir = dirnameForPath(restoredPath);
-                }
-                const restoredDir = node.properties?._vrpModDir || dirnameForPath(restoredPath);
-                const dir = restoredDir || await getRefModsRoot();
-                node.properties._vrpModDir = dir;
-                const restoredEntry = await refreshPickerOptions(dir, restoredPath);
-                if (restoredEntry) {
-                    setSelection(restoredEntry);
-                } else {
-                    void loadPreview(storedPreviewEntry(restoredPath));
-                }
-                return res;
-            };
-
-            setTimeout(async () => {
-                syncNumericStrength();
-                syncNumericAudioStrength();
-                const initialPath = normalizeSelectedModPath(
-                    modPathWidget?.value || node.properties?._vrpModPath || ""
-                );
-                if (modPathWidget) {
-                    modPathWidget.value = initialPath;
-                }
-                node.properties._vrpModPath = initialPath;
-                if (initialPath) {
-                    node.properties._vrpModDir = node.properties?._vrpModDir || dirnameForPath(initialPath);
-                }
-                const dir = node.properties?._vrpModDir || dirnameForPath(initialPath) || await getRefModsRoot();
-                node.properties._vrpModDir = dir;
-                const initialEntry = await refreshPickerOptions(dir, initialPath || null);
-                if (initialEntry) {
-                    setSelection(initialEntry);
-                } else {
-                    void loadPreview(storedPreviewEntry(initialPath));
-                }
-                if (!node.properties?._configuredFromWorkflow) {
-                    node.setSize([...DEFAULT_PICKER_NODE_SIZE]);
-                }
-            }, 10);
-
-            return result;
-        };
+    setup() {
+        installArrowKeys();
+    },
+    beforeRegisterNodeDef(nodeType, nodeData) {
+        if (nodeData.name !== NODE_NAME) return;
+        hideInputsInDef(nodeData, ["mod_path", "video_weight", "audio_weight"]);
+        chainCallback(nodeType.prototype, "onNodeCreated", function () {
+            setupNode(this);
+        });
     },
 });
-
-console.log("[H3RefModPicker] VisualRefModPicker extension loaded");

@@ -1,83 +1,29 @@
+/**
+ * Create H3 RefMod From Folder: one fbui card. The extraction preset picks
+ * which settings show (Advanced shows more of them); picking a preset fills
+ * in its values. The backend applies a preset's values itself, so a hidden
+ * preset-managed setting never matters.
+ */
+
 import { app } from "../../scripts/app.js";
+import { mountCard } from "./fbui/card.js";
+import { helpBadge } from "./fbui/controls.js";
+import { chainCallback } from "./fbui/dom.js";
+import { findWidget, hideInputsInDef, hideWidget } from "./fbui/widgets.js";
+import { textPanel } from "./common/text_panel.js";
 
-const TARGET_NODES = new Set([
-    "H3RefModCreateFromFolder",
-]);
+const NODE_NAME = "H3RefModCreateFromFolder";
+const MIN_WIDTH = 320;
 
-const MIN_NODE_WIDTH = 320;
-const CREATE_FOLDER_INSTRUCTIONS = [
-    "Keep image count to a minimum; around six to ten well-chosen",
-    "images can suffice. Add audio if wanted. Videos are ignored.",
-    "",
-    "Folder: absolute path or folder inside ComfyUI's input/.",
-    "Connect the H3 video VAE; audio VAE is optional.",
-    "use_subfolders creates one RefMod per immediate subfolder.",
-    "include_images stores grounding pictures; off by default.",
-    "Saves to models/refmods/ when save is enabled.",
-    "Or use directly as a mod, by connecting to mods output.",
-].join("\n");
-
-function addAspectRatioReminder(node) {
-    let tooltip = null;
-    let tooltipStyle = null;
-    function hideTooltip() {
-        tooltip?.remove();
-        tooltip = null;
-        tooltipStyle?.remove();
-        tooltipStyle = null;
-    }
-    const onDrawForeground = node.onDrawForeground;
-    node.onDrawForeground = function (context) {
-        const result = onDrawForeground?.apply(this, arguments);
-        if (!this.flags?.collapsed) {
-            context.save();
-            context.fillStyle = "#facc15";
-            context.font = "bold 18px sans-serif";
-            context.textAlign = "center";
-            context.textBaseline = "middle";
-            context.fillText("?", this.size[0] - 18, -15);
-            context.restore();
-        }
-        return result;
-    };
-    const onMouseMove = node.onMouseMove;
-    node.onMouseMove = function (event, position) {
-        const result = onMouseMove?.apply(this, arguments);
-        const overReminder = !this.flags?.collapsed && position &&
-            Math.abs(position[0] - (this.size[0] - 18)) <= 12 &&
-            Math.abs(position[1] + 15) <= 12;
-        if (!overReminder) {
-            hideTooltip();
-            return result;
-        }
-        if (!tooltip) {
-            tooltip = document.createElement("div");
-            tooltip.setAttribute("role", "tooltip");
-            const warning = document.createElement("strong");
-            warning.textContent = "Warning: images should all have the same aspect ratio within each dataset folder.";
-            warning.style.cssText = "display:block;margin-bottom:8px;color:#facc15;";
-            tooltip.append(warning, document.createTextNode(CREATE_FOLDER_INSTRUCTIONS));
-            tooltip.style.cssText = "position:fixed;z-index:10000;pointer-events:none;box-sizing:border-box;max-width:min(480px,calc(100vw - 16px));padding:12px 14px;border:1px solid #facc15;border-radius:4px;background:#252525;color:#fff;font-size:15px;line-height:1.45;white-space:pre-line;overflow-wrap:anywhere;";
-            tooltipStyle = document.createElement("style");
-            tooltipStyle.textContent = ".node-tooltip { display: none !important; }";
-            document.body.append(tooltip, tooltipStyle);
-        }
-        const bounds = tooltip.getBoundingClientRect();
-        tooltip.style.left = `${Math.max(8, Math.min(event.clientX + 12, window.innerWidth - bounds.width - 8))}px`;
-        tooltip.style.top = `${Math.max(8, Math.min(event.clientY + 12, window.innerHeight - bounds.height - 8))}px`;
-        return result;
-    };
-    const onMouseLeave = node.onMouseLeave;
-    node.onMouseLeave = function () {
-        hideTooltip();
-        return onMouseLeave?.apply(this, arguments);
-    };
-    const onRemoved = node.onRemoved;
-    node.onRemoved = function () {
-        hideTooltip();
-        return onRemoved?.apply(this, arguments);
-    };
-}
+const GUIDE = [
+    "Images in each dataset folder should all have the same aspect ratio.",
+    "Keep the image count low: six to ten well-chosen images can suffice. Add audio if wanted; videos are ignored.",
+    ["Folder", "an absolute path, or a folder inside ComfyUI's input/."],
+    ["Subfolders", "one RefMod per immediate subfolder, each named after it."],
+    "Connect the H3 video VAE; the audio VAE is optional.",
+    ["Pictures", "stores grounding pictures in the RefMod (bigger file)."],
+    "Saves to models/refmods/ when Save is on, or use it straight away from the mods output.",
+];
 
 const COMMON_PRESET_FIELDS = [
     "concept_type",
@@ -97,296 +43,186 @@ const COMMON_PRESET_FIELDS = [
     "budget_policy",
 ];
 
-const PRESET_CONFIG = {
-    H3RefModCreateFromFolder: {
-        manual: {
-            values: {
-                concept_type: "identity",
-                audio_concept_type: "voice",
-                mode: "Full Reference",
-                ref_resolution: 1024,
-                pool_h: 16,
-                pool_w: 16,
-                max_tokens: 8192,
-                identity: 500,
-                merge: false,
-                multiplier: 1,
-                audio_max_seconds: 30.0,
-                audio_max_tokens: 5120,
-                audio_budget_policy: "error",
-                max_total_tokens: 0,
-                budget_policy: "truncate",
-            },
-            fields: [],
-            compactFields: [],
+const PRESETS = {
+    manual: {
+        values: {
+            concept_type: "identity",
+            audio_concept_type: "voice",
+            mode: "Full Reference",
+            ref_resolution: 1024,
+            pool_h: 16,
+            pool_w: 16,
+            max_tokens: 8192,
+            identity: 500,
+            merge: false,
+            multiplier: 1,
+            audio_max_seconds: 30.0,
+            audio_max_tokens: 5120,
+            audio_budget_policy: "error",
+            max_total_tokens: 0,
+            budget_policy: "truncate",
         },
-        identity_encode: {
-            values: {
-                concept_type: "identity",
-                audio_concept_type: "voice",
-                mode: "Full Reference",
-                ref_resolution: 1024,
-                pool_h: 16,
-                pool_w: 16,
-                max_tokens: 8192,
-                identity: 0,
-                merge: false,
-                multiplier: 1,
-                audio_max_seconds: 30.0,
-                audio_max_tokens: 5120,
-                audio_budget_policy: "error",
-                max_total_tokens: 0,
-                budget_policy: "truncate",
-            },
-            fields: [
-                "concept_type",
-                "audio_concept_type",
-                "mode",
-                "ref_resolution",
-                "identity",
-                "merge",
-            ],
-            compactFields: COMMON_PRESET_FIELDS,
+        fields: [],
+        compactFields: [],
+    },
+    identity_encode: {
+        values: {
+            concept_type: "identity",
+            audio_concept_type: "voice",
+            mode: "Full Reference",
+            ref_resolution: 1024,
+            pool_h: 16,
+            pool_w: 16,
+            max_tokens: 8192,
+            identity: 0,
+            merge: false,
+            multiplier: 1,
+            audio_max_seconds: 30.0,
+            audio_max_tokens: 5120,
+            audio_budget_policy: "error",
+            max_total_tokens: 0,
+            budget_policy: "truncate",
         },
-        style_experimental: {
-            values: {
-                concept_type: "style",
-                audio_concept_type: "voice",
-                mode: "Compressed Reference",
-                ref_resolution: 1024,
-                pool_h: 8,
-                pool_w: 8,
-                max_tokens: 8192,
-                identity: 150,
-                merge: false,
-                multiplier: 1,
-                audio_max_seconds: 30.0,
-                audio_max_tokens: 5120,
-                audio_budget_policy: "error",
-                max_total_tokens: 0,
-                budget_policy: "truncate",
-            },
-            fields: [
-                "concept_type",
-                "audio_concept_type",
-                "mode",
-                "pool_h",
-                "pool_w",
-                "identity",
-                "merge",
-            ],
-            compactFields: COMMON_PRESET_FIELDS,
+        fields: [
+            "concept_type",
+            "audio_concept_type",
+            "mode",
+            "ref_resolution",
+            "identity",
+            "merge",
+        ],
+        compactFields: COMMON_PRESET_FIELDS,
+    },
+    style_experimental: {
+        values: {
+            concept_type: "style",
+            audio_concept_type: "voice",
+            mode: "Compressed Reference",
+            ref_resolution: 1024,
+            pool_h: 8,
+            pool_w: 8,
+            max_tokens: 8192,
+            identity: 150,
+            merge: false,
+            multiplier: 1,
+            audio_max_seconds: 30.0,
+            audio_max_tokens: 5120,
+            audio_budget_policy: "error",
+            max_total_tokens: 0,
+            budget_policy: "truncate",
         },
-        motion_sequence: {
-            values: {
-                concept_type: "pose_motion",
-                audio_concept_type: "voice",
-                mode: "Compressed Reference",
-                ref_resolution: 1024,
-                pool_h: 16,
-                pool_w: 16,
-                max_tokens: 8192,
-                identity: 500,
-                merge: false,
-                multiplier: 1,
-                audio_max_seconds: 30.0,
-                audio_max_tokens: 5120,
-                audio_budget_policy: "error",
-                max_total_tokens: 0,
-                budget_policy: "truncate",
-            },
-            fields: [
-                "concept_type",
-                "audio_concept_type",
-                "mode",
-                "pool_h",
-                "pool_w",
-                "merge",
-            ],
-            compactFields: COMMON_PRESET_FIELDS,
+        fields: [
+            "concept_type",
+            "audio_concept_type",
+            "mode",
+            "pool_h",
+            "pool_w",
+            "identity",
+            "merge",
+        ],
+        compactFields: COMMON_PRESET_FIELDS,
+    },
+    motion_sequence: {
+        values: {
+            concept_type: "pose_motion",
+            audio_concept_type: "voice",
+            mode: "Compressed Reference",
+            ref_resolution: 1024,
+            pool_h: 16,
+            pool_w: 16,
+            max_tokens: 8192,
+            identity: 500,
+            merge: false,
+            multiplier: 1,
+            audio_max_seconds: 30.0,
+            audio_max_tokens: 5120,
+            audio_budget_policy: "error",
+            max_total_tokens: 0,
+            budget_policy: "truncate",
         },
+        fields: [
+            "concept_type",
+            "audio_concept_type",
+            "mode",
+            "pool_h",
+            "pool_w",
+            "merge",
+        ],
+        compactFields: COMMON_PRESET_FIELDS,
     },
 };
 
-function findWidget(node, name) {
-    return node.widgets?.find((widget) => widget?.name === name) || null;
-}
 
-function moveWidgetAfter(node, widgetName, afterName) {
-    if (!node.widgets) return;
-    const widget = findWidget(node, widgetName);
-    const after = findWidget(node, afterName);
-    if (!widget || !after) return;
-    const from = node.widgets.indexOf(widget);
-    const afterIndex = node.widgets.indexOf(after);
-    if (from < 0 || afterIndex < 0) return;
-    node.widgets.splice(from, 1);
-    const insertAt = node.widgets.indexOf(after) + 1;
-    node.widgets.splice(insertAt, 0, widget);
-}
+const PRESET_LABELS = { manual: "Manual", identity_encode: "Identity", style_experimental: "Style", motion_sequence: "Motion" };
 
-function setWidgetVisible(widget, visible) {
-    if (!widget) return;
-    if (!widget.__h3VisibilityWrapped) {
-        widget.__h3VisibilityWrapped = true;
-        widget.__h3BaseComputeSize = widget.computeSize;
-        widget.computeSize = function (...args) {
-            if (widget.__h3Hidden) {
-                return [0, -4];
-            }
-            if (typeof widget.__h3BaseComputeSize === "function") {
-                return widget.__h3BaseComputeSize.apply(this, args);
-            }
-            return [MIN_NODE_WIDTH, Number(LiteGraph?.NODE_WIDGET_HEIGHT || 24)];
-        };
-    }
-    if (typeof widget.__h3OriginalDisplay === "undefined" && widget.inputEl) {
-        widget.__h3OriginalDisplay = widget.inputEl.style.display;
-    }
-    widget.__h3Hidden = !visible;
-    widget.hidden = !visible;
-    if (widget.inputEl) {
-        widget.inputEl.style.display = visible ? (widget.__h3OriginalDisplay || "") : "none";
-    }
+// A preset-managed setting shows in Manual, or when the preset does not set
+// it: in simple view the preset hides all of COMMON_PRESET_FIELDS, in
+// advanced view only its own fields.
+function settingShown(values, name) {
+    const preset = PRESETS[values.extraction_preset];
+    if (!preset || values.extraction_preset === "manual") return true;
+    return !(values.advanced ? preset.fields : preset.compactFields).includes(name);
 }
+const managed = (name) => (values) => settingShown(values, name);
 
-function refreshNodeLayout(node) {
-    if (Array.isArray(node.size)) {
-        node.size[0] = Math.max(Number(node.size[0]) || 0, MIN_NODE_WIDTH);
-    }
-    const nextWidth = Math.max(node.size?.[0] || 0, MIN_NODE_WIDTH);
-    const nextHeight = node.computeSize?.()?.[1] || node.size?.[1] || 0;
-    node.setSize?.([nextWidth, nextHeight]);
-    node.onResize?.(node.size);
-    node.setDirtyCanvas(true, true);
-    app.graph?.setDirtyCanvas(true, true);
-}
-
-function syncPresetValues(node) {
-    const presetWidget = findWidget(node, "extraction_preset");
-    const preset = String(presetWidget?.value || "manual");
-    const nodeType = String(node.comfyClass || "");
-    const nodePresets = PRESET_CONFIG[nodeType];
-    if (!nodePresets) return;
-    const config = nodePresets[preset] || nodePresets.manual;
-    for (const [name, value] of Object.entries(config.values)) {
+function applyPreset(node) {
+    const preset = PRESETS[findWidget(node, "extraction_preset")?.value] ?? PRESETS.manual;
+    for (const [name, value] of Object.entries(preset.values)) {
         const widget = findWidget(node, name);
-        if (!widget) continue;
-        widget.value = value;
-        if (widget.inputEl) {
-            widget.inputEl.value = String(value);
-            if (typeof widget.inputEl.checked === "boolean" && typeof value === "boolean") {
-                widget.inputEl.checked = value;
-            }
-        }
+        if (widget) widget.value = value;
     }
+    node._fb.card.refresh();
 }
 
-function applyFolderNamingVisibility(node) {
-    if (String(node.comfyClass || "") !== "H3RefModCreateFromFolder") return;
-    const useSubfoldersWidget = findWidget(node, "use_subfolders");
-    const useFolderAsNameWidget = findWidget(node, "use_folder_as_name");
-    const nameWidget = findWidget(node, "name");
-    const useSubfolders = Boolean(useSubfoldersWidget?.value);
-    const useFolderAsName = Boolean(useFolderAsNameWidget?.value);
+const single = (values) => !values.use_subfolders;
+const saving = (values) => values.save !== false;
 
-    setWidgetVisible(useFolderAsNameWidget, !useSubfolders);
-    setWidgetVisible(nameWidget, !useSubfolders && !useFolderAsName);
-}
-
-function applyPresetVisibility(node) {
-    const presetWidget = findWidget(node, "extraction_preset");
-    const advancedWidget = findWidget(node, "advanced");
-    const preset = String(presetWidget?.value || "manual");
-    const advanced = Boolean(advancedWidget?.value);
-    const nodeType = String(node.comfyClass || "");
-    const nodePresets = PRESET_CONFIG[nodeType];
-    if (!nodePresets) return;
-    const config = nodePresets[preset] || nodePresets.manual;
-    const active = new Set(advanced ? config.fields : (config.compactFields || config.fields));
-    const known = new Set(Object.values(nodePresets).flatMap((configEntry) => [
-        ...(configEntry.fields || []),
-        ...(configEntry.compactFields || []),
-    ]));
-    for (const name of known) {
-        setWidgetVisible(findWidget(node, name), !(preset !== "manual" && active.has(name)));
-    }
-    setWidgetVisible(advancedWidget, preset !== "manual");
-    applyFolderNamingVisibility(node);
-    refreshNodeLayout(node);
-}
-
-function attachWidgetRefresh(node, widgetName, onAfterChange) {
-    const widget = findWidget(node, widgetName);
-    if (!widget || widget.__h3RefreshAttached) return;
-    widget.__h3RefreshAttached = true;
-    const originalCallback = widget.callback;
-    widget.callback = function () {
-        const result = originalCallback?.apply(this, arguments);
-        onAfterChange();
-        return result;
-    };
-}
-
-function enhanceCreateNode(node) {
-    if (node.__h3CreateUiEnhanced) return;
-    node.__h3CreateUiEnhanced = true;
-
-    const originalOnResize = node.onResize;
-    node.onResize = function (size) {
-        if (size) {
-            size[0] = Math.max(size[0] || 0, MIN_NODE_WIDTH);
-        }
-        return originalOnResize?.apply(this, arguments);
-    };
-
-    addAspectRatioReminder(node);
-    moveWidgetAfter(node, "extraction_preset", "name");
-    moveWidgetAfter(node, "advanced", "extraction_preset");
-    moveWidgetAfter(node, "budget_policy", "max_total_tokens");
-    syncPresetValues(node);
-    applyPresetVisibility(node);
-
-    attachWidgetRefresh(node, "extraction_preset", () => {
-        syncPresetValues(node);
-        applyPresetVisibility(node);
-    });
-    attachWidgetRefresh(node, "advanced", () => applyPresetVisibility(node));
-    attachWidgetRefresh(node, "use_subfolders", () => applyPresetVisibility(node));
-    attachWidgetRefresh(node, "use_folder_as_name", () => applyPresetVisibility(node));
-
-    const onConfigure = node.onConfigure;
-    node.onConfigure = function () {
-        const result = onConfigure?.apply(this, arguments);
-        moveWidgetAfter(this, "extraction_preset", "name");
-        moveWidgetAfter(this, "advanced", "extraction_preset");
-        moveWidgetAfter(this, "budget_policy", "max_total_tokens");
-        syncPresetValues(this);
-        applyPresetVisibility(this);
-        attachWidgetRefresh(this, "extraction_preset", () => {
-            syncPresetValues(this);
-            applyPresetVisibility(this);
-        });
-        attachWidgetRefresh(this, "advanced", () => applyPresetVisibility(this));
-        attachWidgetRefresh(this, "use_subfolders", () => applyPresetVisibility(this));
-        attachWidgetRefresh(this, "use_folder_as_name", () => applyPresetVisibility(this));
-        return result;
-    };
-}
+const ROWS = [
+    { section: "Source" },
+    { widget: "folder", label: "Folder", kind: "text", placeholder: "absolute path, or a folder in input/" },
+    { widget: "use_subfolders", label: "Subfolders" },
+    { widget: "use_folder_as_name", label: "Folder name", when: single },
+    { widget: "name", label: "Name", kind: "text", when: (values) => single(values) && !values.use_folder_as_name },
+    { section: "Extraction" },
+    { widget: "extraction_preset", label: "Preset", kind: "segment", labels: PRESET_LABELS },
+    { widget: "advanced", label: "Advanced", when: (values) => values.extraction_preset !== "manual" },
+    { widget: "concept_type", label: "Concept", kind: "select", when: managed("concept_type") },
+    { widget: "audio_concept_type", label: "Audio concept", kind: "select", when: managed("audio_concept_type") },
+    { widget: "mode", label: "Mode", kind: "segment", labels: { "Full Reference": "Full", "Compressed Reference": "Compressed" }, when: managed("mode") },
+    { widget: "ref_resolution", label: "Resolution", suffix: "px", when: managed("ref_resolution") },
+    { pair: ["pool_h", "pool_w"], label: "Pool", prefixes: ["H", "W"], when: managed("pool_h") },
+    { widget: "max_tokens", label: "Max tokens", when: managed("max_tokens") },
+    { widget: "identity", label: "Refinement", when: managed("identity") },
+    { widget: "merge", label: "Merge", offText: "stack", onText: "merge", when: managed("merge") },
+    { widget: "multiplier", label: "Multiplier", when: managed("multiplier") },
+    { widget: "background_retention", label: "Background" },
+    { widget: "audio_max_seconds", label: "Audio length", suffix: "s", when: managed("audio_max_seconds") },
+    { widget: "audio_max_tokens", label: "Audio tokens", when: managed("audio_max_tokens") },
+    { widget: "audio_budget_policy", label: "Audio over", kind: "segment", when: managed("audio_budget_policy") },
+    { widget: "max_total_tokens", label: "Total tokens", when: managed("max_total_tokens") },
+    { widget: "budget_policy", label: "Over budget", kind: "segment", when: managed("budget_policy") },
+    { section: "Save" },
+    { widget: "save", label: "Save" },
+    { widget: "subfolder", label: "Subfolder", kind: "text", placeholder: "inside models/refmods", when: saving },
+    { widget: "save_layout", label: "Layout", kind: "segment", labels: { bundle: "Bundle", separate_files: "Separate" }, when: saving },
+    { widget: "include_images", label: "Pictures", when: saving },
+    { section: "Description" },
+    { panel: textPanel("description", "Empty: made from the folder name"), height: 64 },
+];
+const CARD_WIDGETS = ROWS.flatMap((row) => row.pair ?? (row.widget ? [row.widget] : [])).concat("description");
 
 app.registerExtension({
     name: "H3RefModPicker.RefModCreate",
-
-    async beforeRegisterNodeDef(nodeType, nodeData) {
-        if (!TARGET_NODES.has(nodeData?.name)) return;
-
-        const onNodeCreated = nodeType.prototype.onNodeCreated;
-        nodeType.prototype.onNodeCreated = function () {
-            const result = onNodeCreated?.apply(this, arguments);
-            enhanceCreateNode(this);
-            return result;
-        };
+    beforeRegisterNodeDef(nodeType, nodeData) {
+        if (nodeData.name !== NODE_NAME) return;
+        hideInputsInDef(nodeData, CARD_WIDGETS);
+        chainCallback(nodeType.prototype, "onNodeCreated", function () {
+            this._fb = {};
+            hideWidget(findWidget(this, "description"));
+            this._fb.card = mountCard(this, { minWidth: MIN_WIDTH, rows: ROWS });
+            helpBadge(this, GUIDE);
+            // A preset picked by hand fills in its values; a loaded workflow keeps its own.
+            chainCallback(findWidget(this, "extraction_preset"), "callback", () => applyPreset(this));
+        });
     },
 });
-
-console.log("[H3RefModPicker] RefModCreate extension loaded");
