@@ -1,8 +1,9 @@
 // A multiline text widget as a card panel: a dark text area writing the
-// hidden widget, as Prompt Manager's prompt text.
+// hidden widget, as Prompt Manager's prompt text. While `locked` holds, the
+// area is ghosted and read-only, showing `lockedPlaceholder` when empty.
 import { el } from "../fbui/dom.js";
 
-export function textPanel(name, placeholder = "") {
+export function textPanel(name, placeholder = "", { locked, lockedPlaceholder = placeholder } = {}) {
     return (node, card) => {
         const area = el("textarea", "fbui-text");
         area.spellcheck = false;
@@ -16,6 +17,10 @@ export function textPanel(name, placeholder = "") {
         return {
             element: area,
             sync(values) {
+                const lock = locked?.(values, node) === true;
+                area.readOnly = lock;
+                area.style.opacity = lock ? ".5" : "";
+                area.placeholder = lock ? lockedPlaceholder : placeholder;
                 const shown = String(values[name] ?? "");
                 if (area.value !== shown && document.activeElement !== area) area.value = shown;
             },

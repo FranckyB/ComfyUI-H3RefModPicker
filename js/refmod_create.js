@@ -9,7 +9,7 @@ import { app } from "../../scripts/app.js";
 import { mountCard } from "./fbui/card.js";
 import { helpBadge } from "./fbui/controls.js";
 import { chainCallback } from "./fbui/dom.js";
-import { findWidget, hideInputsInDef, hideWidget } from "./fbui/widgets.js";
+import { findWidget, hideInputsInDef } from "./fbui/widgets.js";
 import { textPanel } from "./common/text_panel.js";
 
 const NODE_NAME = "H3RefModCreateFromFolder";
@@ -207,7 +207,7 @@ const ROWS = [
     { widget: "save_layout", label: "Layout", kind: "segment", labels: { bundle: "Bundle", separate_files: "Separate" }, when: saving },
     { widget: "include_images", label: "Pictures", when: saving },
     { section: "Description" },
-    { panel: textPanel("description", "Empty: made from the folder name"), height: 64 },
+    { panel: textPanel("description", "Empty: made from the folder name"), height: 64, widgets: ["description"] },
 ];
 const CARD_WIDGETS = ROWS.flatMap((row) => row.pair ?? (row.widget ? [row.widget] : [])).concat("description");
 
@@ -218,7 +218,6 @@ app.registerExtension({
         hideInputsInDef(nodeData, CARD_WIDGETS);
         chainCallback(nodeType.prototype, "onNodeCreated", function () {
             this._fb = {};
-            hideWidget(findWidget(this, "description"));
             this._fb.card = mountCard(this, { minWidth: MIN_WIDTH, rows: ROWS });
             helpBadge(this, GUIDE);
             // A preset picked by hand fills in its values; a loaded workflow keeps its own.

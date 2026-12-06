@@ -7,7 +7,7 @@
 import { app } from "../../scripts/app.js";
 import { mountCard } from "./fbui/card.js";
 import { chainCallback } from "./fbui/dom.js";
-import { findWidget, hideInputsInDef, hideWidget } from "./fbui/widgets.js";
+import { hideInputsInDef } from "./fbui/widgets.js";
 import { textPanel } from "./common/text_panel.js";
 
 const CARDS = {
@@ -35,9 +35,8 @@ const CARDS = {
             { widget: "ref_image_size", label: "References", kind: "segment", labels: { match: "Match", max: "Max" }, title: "Reference picture size: match the video, or the largest the model takes" },
             { widget: "stack_pictures", label: "Stack", kind: "segment", title: "Which pictures of a reference video are stacked" },
             { section: "Prompt" },
-            { panel: textPanel("prompt", "Prompt"), grow: true, height: 90 },
+            { panel: textPanel("prompt", "Prompt"), grow: true, height: 90, widgets: ["prompt"] },
         ],
-        panelWidgets: ["prompt"],
     },
 };
 
@@ -46,10 +45,8 @@ app.registerExtension({
     beforeRegisterNodeDef(nodeType, nodeData) {
         const card = CARDS[nodeData.name];
         if (!card) return;
-        const panelWidgets = card.panelWidgets ?? [];
-        hideInputsInDef(nodeData, card.rows.flatMap((row) => row.pair ?? (row.widget ? [row.widget] : [])).concat(panelWidgets));
+        hideInputsInDef(nodeData, card.rows.flatMap((row) => row.pair ?? row.widgets ?? (row.widget ? [row.widget] : [])));
         chainCallback(nodeType.prototype, "onNodeCreated", function () {
-            for (const name of panelWidgets) hideWidget(findWidget(this, name));
             mountCard(this, { minWidth: card.minWidth, rows: card.rows });
         });
     },
