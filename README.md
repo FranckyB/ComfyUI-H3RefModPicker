@@ -8,6 +8,12 @@ If you want the fuller MiniMax H3 RefMod toolset and more creation/apply options
 
 Please note, the `Create from Input` node was removed from this add-on. The same functionality is available in the official MiniMaxH3Mod add-on, using the `Create H3 RefMod Master` node.
 
+## UI update (0.3.0)
+
+The picker, the loader, Create From Folder, Apply and RefMods to Video now match FBnodes and Prompt Manager. One design across the three add-ons, on the classic canvas and in Nodes 2.0. The Visual Picker browses the same way as Load Image+, shows the RefMod's picture on the node, and can pass that picture on. Your old workflows still open. If something feels off, it will get fixed.
+
+What changed: [docs/README.md](docs/README.md).
+
 ## Latest Updates
 
 Video-file support has been removed from `Create H3 RefMod From Folder`. Video clips are not ideal for the simple, lightweight RefMods this add-on aims to create: around **six to ten well-chosen reference images** are usually sufficient. Keep their aspect ratios consistent within each dataset folder. This is a recommendation, not an image limit; optional audio remains supported, and video files in the folder are ignored.
