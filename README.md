@@ -12,6 +12,8 @@ Please note, the `Create from Input` node was removed from this add-on. The same
 
 The picker, the loader, Create From Folder, Apply and RefMods to Video now match FBnodes and Prompt Manager. One design across the three add-ons, on the classic canvas and in Nodes 2.0. The Visual Picker browses the same way as Load Image+, shows the RefMod's picture on the node, and can pass that picture on. Your old workflows still open. If something feels off, it will get fixed.
 
+In settings, **FBnodes > Appearance > Node appearance** offers Midnight Harbor (the original blue), Porcelain, Quiet Graphite, Ember Workshop, Twilight Garden, and ComfyUI's theme colors. The choice is shared with FBnodes and Prompt Manager. Manually colored node outlines are preserved.
+
 What changed: [docs/README.md](docs/README.md).
 
 ## Latest Updates

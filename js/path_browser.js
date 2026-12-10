@@ -1,7 +1,7 @@
 /**
  * H3 RefModPicker's side of the shared file browser (file_browser.js, the
- * same file as in FBnodes): its routes. The browser here only ever shows
- * models/refmods (the backend keeps it there), so there is no Custom folder.
+ * same file as in FBnodes): its routes. RefMod browsing stays in models/refmods;
+ * the creator's folder-only mode can navigate elsewhere. There is no Custom folder.
  */
 
 import { api } from "../../scripts/api.js";

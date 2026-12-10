@@ -283,3 +283,38 @@ def file_browser_listing(path: str = "") -> Dict:
         "dirs": data["dirs"],
         "files": files,
     }
+
+
+def folder_browser_listing(path: str = "") -> Dict:
+    """List folders for the creator, which accepts paths anywhere on disk."""
+    import folder_paths
+
+    input_dir = _safe_abspath(folder_paths.get_input_directory())
+    output_dir = _safe_abspath(folder_paths.get_output_directory())
+    raw = str(path or "").strip().strip('"')
+    if not raw:
+        return {"ok": True, "mode": "roots", "roots": [input_dir, output_dir]}
+    expanded = os.path.expanduser(raw)
+    current = _safe_abspath(expanded if os.path.isabs(expanded) else os.path.join(input_dir, expanded))
+    if not os.path.isdir(current):
+        raise ValueError("Folder not found")
+    try:
+        with os.scandir(current) as entries:
+            dirs = [
+                {"name": entry.name, "path": os.path.abspath(entry.path)}
+                for entry in entries
+                if not entry.name.startswith(".") and entry.is_dir()
+            ]
+    except PermissionError as exc:
+        raise ValueError("Access denied") from exc
+    dirs.sort(key=lambda item: item["name"].lower())
+    parent = os.path.dirname(current)
+    return {
+        "ok": True,
+        "mode": "browse",
+        "current_path": current,
+        "parent_path": parent if parent != current else None,
+        "roots": [input_dir, output_dir],
+        "dirs": dirs,
+        "files": [],
+    }

@@ -4,6 +4,6 @@ import { installAppearance } from "./fbui/appearance.js";
 import { installPassthrough } from "./fbui/passthrough.js";
 import { ensureKitCss } from "./fbui/theme.js";
 
-installAppearance({ settingsPrefix: "H3RefModPicker", category: "H3 RefMods" });
+installAppearance({ settingsPrefix: "H3RefModPicker" });
 ensureKitCss();
 installPassthrough();

@@ -13,6 +13,7 @@ from ..py.refmod_browser import (
     _find_preview,
     browser_root,
     file_browser_listing,
+    folder_browser_listing,
     list_browser_dir,
     paired_mod_path,
     safe_file_path,
@@ -170,7 +171,9 @@ async def refmod_browser_list(request):
 async def refmod_file_browser_list(request):
     """The listing for the shared file browser (js/file_browser.js)."""
     try:
-        return server.web.json_response(file_browser_listing(request.query.get("path", "").strip()))
+        path = request.query.get("path", "").strip()
+        listing = folder_browser_listing if request.query.get("kind") == "folder" else file_browser_listing
+        return server.web.json_response(listing(path))
     except ValueError as exc:
         return server.web.json_response({"ok": False, "error": str(exc)}, status=404)
     except Exception as exc:

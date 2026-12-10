@@ -6,8 +6,9 @@
  */
 
 import { app } from "../../scripts/app.js";
+import { createFileBrowserModal } from "./file_browser.js";
 import { mountCard } from "./fbui/card.js";
-import { helpBadge } from "./fbui/controls.js";
+import { helpBadge, ICONS } from "./fbui/controls.js";
 import { chainCallback } from "./fbui/dom.js";
 import { findWidget, hideInputsInDef } from "./fbui/widgets.js";
 import { textPanel } from "./common/text_panel.js";
@@ -18,7 +19,7 @@ const MIN_WIDTH = 320;
 const GUIDE = [
     "Images in each dataset folder should all have the same aspect ratio.",
     "Keep the image count low: six to ten well-chosen images can suffice. Add audio if wanted; videos are ignored.",
-    ["Folder", "an absolute path, or a folder inside ComfyUI's input/."],
+    ["Folder", "browse for a folder, or enter an absolute path or a folder inside ComfyUI's input/."],
     ["Subfolders", "one RefMod per immediate subfolder, each named after it."],
     "Connect the H3 video VAE; the audio VAE is optional.",
     ["Pictures", "stores grounding pictures in the RefMod (bigger file)."],
@@ -179,7 +180,19 @@ const saving = (values) => values.save !== false;
 
 const ROWS = [
     { section: "Source" },
-    { widget: "folder", label: "Folder", kind: "text", placeholder: "absolute path, or a folder in input/" },
+    { widget: "folder", label: "Folder", kind: "text", placeholder: "absolute path, or a folder in input/",
+        button: { icon: ICONS.folder, title: "Browse for a folder", onClick: (node, card) => {
+            createFileBrowserModal("", (path) => {
+                card.setWidget("folder", path);
+                card.refresh();
+            }, "output", {
+                initialPath: String(findWidget(node, "folder")?.value ?? "").trim().replace(/^"|"$/g, ""),
+                navKind: "folder",
+                selectFolder: true,
+                custom: null,
+            });
+        } },
+    },
     { widget: "use_subfolders", label: "Subfolders" },
     { widget: "use_folder_as_name", label: "Folder name", when: single },
     { widget: "name", label: "Name", kind: "text", when: (values) => single(values) && !values.use_folder_as_name },

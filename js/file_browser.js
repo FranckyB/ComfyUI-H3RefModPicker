@@ -17,6 +17,7 @@
  *     filterTypeOptions, defaultFilter the Type filter's choices and its default
  *     showListKindSelector             the Type filter offers All / Audio / Video
  *     multiSelect, onMultiSelect([{ value, meta }])
+ *     selectFolder                     browse folders and select the current folder
  *     places                           quick folders instead of Input / Output:
  *                                      [{ label, title, path() }] (path may be async)
  *     custom                           the Custom folder: { get(), set(path), message };
@@ -386,6 +387,7 @@ function trapHistoryButtons(onPress) {
 export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, options = {}) {
     ensureBrowserCss();
     const multi = options.multiSelect === true;
+    const selectFolder = options.selectFolder === true;
     const allowed = Array.isArray(options.allowedTypes) && options.allowedTypes.length
         ? options.allowedTypes.map((type) => String(type).toLowerCase())
         : null;
@@ -486,14 +488,14 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
         } })),
         ...(custom ? [customButton] : []),
         pathField,
-        ...(state.kind === "lora" ? [] : [button("Regenerate cache", { icon: ICONS.film, title: "Rebuild every video thumbnail", onClick: () => { clearThumbCache(); load(); } })]),
+        ...(state.kind === "lora" || selectFolder ? [] : [button("Regenerate cache", { icon: ICONS.film, title: "Rebuild every video thumbnail", onClick: () => { clearThumbCache(); load(); } })]),
     );
 
     // ---- toolbar: what
     const searchField = el("input", "fbui-text");
     searchField.type = "text";
     searchField.spellcheck = false;
-    searchField.placeholder = "Search files…";
+    searchField.placeholder = selectFolder ? "Search folders…" : "Search files…";
     const clearSearch = button("", { icon: ICONS.close, small: true, title: "Clear search", onClick: () => {
         searchField.value = "";
         state.search = "";
@@ -538,7 +540,7 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
         button("", { icon: ICONS.chevronUp, title: "Previous folder beside this one (Ctrl+↑)", onClick: () => goSibling(-1) }),
         button("", { icon: ICONS.chevronDown, title: "Next folder beside this one (Ctrl+↓)", onClick: () => goSibling(1) }),
         search,
-        typeSelect,
+        ...(selectFolder ? [] : [typeSelect]),
         viewSwitch,
     );
 
@@ -548,14 +550,22 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
     let footer = null;
     let countLabel = null;
     let addButton = null;
-    if (multi) {
+    let selectButton = null;
+    if (selectFolder) {
+        selectButton = button("Select folder", { primary: true, onClick: () => {
+            onFileSelect(state.dir, { absPath: state.dir, dir: state.dir, roots: { ...state.roots } });
+            modal.close();
+        } });
+        selectButton.disabled = true;
+        footer = [button("Cancel", { onClick: () => modal.close() }), selectButton];
+    } else if (multi) {
         countLabel = el("span", "count");
         addButton = button("Add selected", { primary: true, onClick: () => addPicked() });
         footer = [countLabel, button("Cancel", { onClick: () => modal.close() }), addButton];
     }
 
     const modal = openModal({
-        title: multi ? "Select files" : "Select a file",
+        title: selectFolder ? "Select a folder" : multi ? "Select files" : "Select a file",
         body: [whereBar, whatBar, items],
         footer,
         width: "min(1304px, 95vw)",
@@ -822,6 +832,11 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
         const needle = state.search.toLowerCase();
         let shown = 0;
         for (const item of state.items) {
+            if (item.kind === "dir" && selectFolder) {
+                item.element.hidden = Boolean(needle) && !item.entry.name.toLowerCase().includes(needle);
+                if (!item.element.hidden) shown += 1;
+                continue;
+            }
             if (item.kind !== "file") continue;
             const type = item.entry.type;
             const visible = (!needle || item.entry.name.toLowerCase().includes(needle))
@@ -831,8 +846,11 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
             if (visible) shown += 1;
         }
         items.querySelector(".fbnodes-browser-empty")?.remove();
-        if (!shown && !state.dirs.length) {
-            items.append(el("div", "fbnodes-browser-empty", state.files.length ? "No files match the search or filter" : "This folder has no files to show"));
+        if (!shown && (selectFolder || !state.dirs.length)) {
+            const message = selectFolder
+                ? (state.dirs.length ? "No folders match the search" : "This folder has no subfolders")
+                : (state.files.length ? "No files match the search or filter" : "This folder has no files to show");
+            items.append(el("div", "fbnodes-browser-empty", message));
         }
         if (state.cursor?.element.hidden) setCursor(null);
     }
@@ -848,6 +866,7 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
     // ---- loading a folder
     async function load() {
         const request = ++state.request;
+        if (selectButton) selectButton.disabled = true;
         items.className = `fbnodes-browser-items ${state.view}`;
         items.replaceChildren(el("div", "fbnodes-browser-empty", "Loading…"));
         try {
@@ -867,9 +886,12 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
             state.firstLoad = false;
         } catch (error) {
             if (request !== state.request) return;
-            // A remembered folder that no longer exists opens the input folder instead.
+            // A remembered folder that no longer exists opens the default root instead.
             if (state.firstLoad) {
                 state.firstLoad = false;
+                if (selectFolder && state.dir) {
+                    toast(`Could not open folder: ${error.message}`, { severity: "warn" });
+                }
                 state.dir = "";
                 return load();
             }
@@ -877,6 +899,7 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
             return;
         }
         if (document.activeElement !== pathField) pathField.value = state.dir;
+        if (selectButton) selectButton.disabled = false;
         render();
         revealCurrent();
     }

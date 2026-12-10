@@ -20,6 +20,8 @@ The RefMod, then a video weight and an audio weight, each one shown only when th
 
 The extraction preset decides which settings you see, and choosing a preset fills them in. The help mark on the node covers folders, subfolders, and pictures. Video files in the folder are still skipped.
 
+Use the folder button to browse, with Input and Output shortcuts. It opens the current path, or Output if the field is empty. Open a folder and choose **Select folder**; paths can still be entered manually.
+
 ## Apply, the axis, and RefMods to Video
 
 - **Apply H3 RefMod Simple** shows Video, Audio, and Strength
