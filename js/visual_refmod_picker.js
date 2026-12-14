@@ -175,7 +175,12 @@ function refmodControl(node) {
     const field = el("div", "fbui-field");
     const select = el("select", "fbui-select");
     select.addEventListener("change", () => pick(node, select.value === NONE ? null : fb.mods.find((entry) => entry.path === select.value) ?? fb.entry));
-    field.append(select, button("", { icon: ICONS.folder, title: "Browse for a RefMod", onClick: () => openBrowser(node) }));
+    field.append(
+        select,
+        button("", { icon: ICONS.chevronLeft, title: "Previous RefMod (or press ← with the pointer over the node)", onClick: () => step(node, -1) }),
+        button("", { icon: ICONS.chevronRight, title: "Next RefMod (or press → with the pointer over the node)", onClick: () => step(node, 1) }),
+        button("", { icon: ICONS.folder, primary: true, title: "Browse for a RefMod", onClick: () => openBrowser(node) }),
+    );
     let shown = "";
     return {
         element: field,
