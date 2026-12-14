@@ -51,7 +51,7 @@ To have the Visual Picker pick up a preview image, place the image beside the Re
 
 ## Nodes
 
-- `Visual RefMod Picker` lets you browse using a **RefMods** browser. Use ‹ › beside RefMod, or ← / → with the pointer over the node, to cycle through the folder. It supports legacy split RefMods and the newer single-file bundle format.
+- `Visual RefMod Picker` lets you browse using a **RefMods** browser. Use ‹ › beside RefMod, or ← / → with the pointer over the node, to cycle through the folder. Video and audio weights share a row when both are available. It supports legacy split RefMods and the newer single-file bundle format.
 - For legacy split RefMods, found pairs are grouped as one item in the picker. They are shown as one entry and loaded together, with separate video/audio weight controls. This uses a weight behavior: `0..1` is regular strength, values above 1 expand into repeated copies. For example, a weight of 2.7 would be the same as strength: 1.0, copies: 2.7.
 - `Create H3 RefMod From Folder` scans a folder of reference images and optional audio, and saves in the bundle format by default. Around six to ten images can be sufficient. It can also batch-create RefMods for all subfolders found. The optional `include_images` switch adds reconstructed encoder pictures to visual RefMods while keeping the existing latent format compatible; it is off by default.
 - `Load RefMod Simple` is a singular loader. It supports standalone visual/audio RefMods and the new bundle format, while still using the same weight behavior as the Picker.

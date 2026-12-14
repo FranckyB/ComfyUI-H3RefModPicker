@@ -47,3 +47,33 @@ test("RefMod buttons cycle the current folder and preserve selection metadata", 
     next.onClick();
     assert.equal(node.widget.value, "b.safetensors");
 });
+
+test("weight controls share a row only when both modalities are available", () => {
+    let rows;
+    const context = vm.createContext({
+        app: { registerExtension() {} },
+        mountCard: (_node, options) => {
+            rows = options.rows;
+            return { root: { addEventListener() {} } };
+        },
+        chainCallback() {},
+        queueMicrotask() {},
+    });
+    vm.runInContext(source, context);
+    const node = { properties: {} };
+    context.setupNode(node);
+
+    const weightRows = rows.filter((row) => row.pair || row.widget?.endsWith("_weight"));
+    const visible = () => weightRows.filter((row) => row.when({}, node));
+    assert.deepEqual(Array.from(visible()[0].pair), ["video_weight", "audio_weight"]);
+    assert.equal(visible().length, 1);
+    node.properties._vrpHasAudio = false;
+    assert.equal(visible().length, 1);
+    assert.equal(visible()[0].widget, "video_weight");
+    node.properties._vrpHasVisual = false;
+    node.properties._vrpHasAudio = true;
+    assert.equal(visible().length, 1);
+    assert.equal(visible()[0].widget, "audio_weight");
+    node.properties._vrpHasAudio = false;
+    assert.equal(visible().length, 0);
+});

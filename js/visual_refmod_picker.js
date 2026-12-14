@@ -266,8 +266,9 @@ function setupNode(node) {
         minWidth: MIN_WIDTH,
         rows: [
             { label: "RefMod", control: refmodControl, widgets: ["mod_path"] },
-            { widget: "video_weight", label: "Video", when: visual },
-            { widget: "audio_weight", label: "Audio", when: audio },
+            { pair: ["video_weight", "audio_weight"], label: "Video", sep: "", prefixes: ["", "Audio"], when: (values, n) => visual(values, n) && audio(values, n) },
+            { widget: "video_weight", label: "Video", when: (values, n) => visual(values, n) && !audio(values, n) },
+            { widget: "audio_weight", label: "Audio", when: (values, n) => audio(values, n) && !visual(values, n) },
             { panel: picturePanel, grow: true, height: STAGE_MIN_HEIGHT },
             { panel: captionPanel, height: CAPTION_HEIGHT },
         ],
