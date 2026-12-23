@@ -150,6 +150,8 @@ async function openBrowser(node) {
     }, "input", {
         initialPath,
         selectedAbsPath: value ? resolveFromRoot(value, fb.root) : "",
+        onSelectNone: () => pick(node, null),
+        showUpTile: true,
         places: [{ label: "RefMods", title: "The models/refmods folder", path: refmodsRoot }],
         custom: null,
         canDelete: false,

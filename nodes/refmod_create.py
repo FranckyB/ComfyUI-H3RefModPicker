@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import shutil
 from typing import List, Optional, Tuple
 
@@ -21,6 +22,7 @@ from ..py.refmod_common import (
     list_image_files,
     refmods_dir,
 )
+from ..py.refmod_browser import AUDIO_FILE_SUFFIXES, VISUAL_FILE_SUFFIXES, _split_mod_stems, _strip_known_suffix
 from ..py.refmod_core import (
     AUDIO_CONCEPT_TYPES,
     CONCEPT_TYPES,
@@ -329,12 +331,8 @@ def _resolve_output_dir(subfolder: str = "") -> str:
 
 def _base_refmod_name(name: str) -> str:
     base = _sanitize_name(name)
-    lower_base = base.lower()
-    for suffix in (VISUAL_SUFFIX, AUDIO_SUFFIX):
-        if lower_base.endswith(suffix):
-            base = base[:-len(suffix)]
-            lower_base = base.lower()
-    return base or _sanitize_name(name)
+    stripped, _kind, _suffix = _strip_known_suffix(base)
+    return stripped or base
 
 
 def _paired_refmod_names(base_name: str) -> Tuple[str, str]:
@@ -345,17 +343,22 @@ def _paired_refmod_names(base_name: str) -> Tuple[str, str]:
 def _unique_split_mod_paths(out_dir: str, base_name: str, include_audio: bool) -> Tuple[str, str, str, str, str]:
     root = _base_refmod_name(base_name)
     candidate = root
-    attempt = 1
+    version = re.search(r"_v(\d+)$", root, re.IGNORECASE)
+    version_root = root[:version.start()] if version else root
+    attempt = int(version.group(1)) if version else 1
     while True:
         visual_name, audio_name = _paired_refmod_names(candidate)
         visual_path = os.path.join(out_dir, visual_name)
         audio_path = os.path.join(out_dir, audio_name)
-        visual_exists = os.path.isfile(visual_path + ".safetensors")
-        audio_exists = os.path.isfile(audio_path + ".safetensors")
-        if not visual_exists and not audio_exists:
+        base_path = os.path.join(out_dir, candidate)
+        stems = (stem for suffix in (*VISUAL_FILE_SUFFIXES, *AUDIO_FILE_SUFFIXES)
+                 for stem in _split_mod_stems(base_path, suffix))
+        if not os.path.isfile(base_path + ".safetensors") and not any(
+            os.path.isfile(stem + ".safetensors") for stem in stems
+        ):
             return candidate, visual_name, visual_path, audio_name, audio_path
         attempt += 1
-        candidate = f"{root}_{attempt}"
+        candidate = f"{version_root}_v{attempt}"
 
 
 def _unique_bundle_mod_path(out_dir: str, base_name: str) -> Tuple[str, str]:
@@ -657,7 +660,14 @@ def _create_mod_from_folder(
         concept_type, audio_concept_type, extraction_preset,
         "H3RefModCreateFromFolder"
     )
-    description = (description or "").strip() or _auto_folder_description(folder, concept_type)
+    entered_description = (description or "").strip()
+    if not entered_description:
+        try:
+            with open(os.path.join(folder, "description.txt"), encoding="utf-8") as file:
+                description = file.read().strip()
+        except FileNotFoundError:
+            description = ""
+    description = (entered_description or description) or _auto_folder_description(folder, concept_type)
 
     images, audios = _scan_folder(folder)
     has_visual = bool(images)
@@ -920,6 +930,9 @@ def _create_mod_from_folder(
         if len(_MOD_CACHE) > _MOD_CACHE_MAX:
             _MOD_CACHE.pop(next(iter(_MOD_CACHE)))
         _nodes_mod._MOD_LIST_CACHE_KEY = None  # refresh the loader dropdown
+        if entered_description:
+            with open(os.path.join(folder, "description.txt"), "w", encoding="utf-8") as file:
+                file.write(entered_description)
     else:
         if visual_mod is not None:
             print(f"[CreateH3RefMod] {_summarize(visual_mod)} (not saved)")
@@ -966,8 +979,8 @@ class H3RefModCreateFromFolder(io.ComfyNode):
                     tooltip="When ON, the folder input is treated as a parent directory: "
                             "every immediate subfolder is scanned and turned into its own "
                             "RefMod, named after the subfolder. The 'name' input is ignored "
-                            "in this mode, and the description is auto-generated from each "
-                            "subfolder name. Great for batch-processing a dataset of concepts."),
+                            "in this mode. Each subfolder uses its own description.txt, "
+                            "or an auto-generated description if it has none."),
                 io.Boolean.Input("use_folder_as_name", default=True,
                     label_on="folder name", label_off="manual name",
                     tooltip="When ON, single-folder mode names the RefMod from the folder, using "
@@ -1042,10 +1055,11 @@ class H3RefModCreateFromFolder(io.ComfyNode):
                             "error stops without saving. 0 max_tokens disables the cap."),
                 io.String.Input("description", default="", multiline=True,
                     tooltip="Optional text describing the concept, stored in the mod and "
-                        "emitted by the loaders' prompt_hint output. If left empty, "
-                        "Create From Folder auto-generates one from the folder name. "
-                        "In subfolder mode this field is ignored and each subfolder gets "
-                        "its own auto-generated description. A thumbnail is also copied "
+                        "emitted by the loaders' prompt_hint output. When saving, entered text "
+                        "also replaces description.txt in the source folder. If empty, the node "
+                        "uses that file, or generates a description from the folder name. "
+                        "In subfolder mode this field is ignored and each subfolder uses "
+                        "its own description.txt or generated description. A thumbnail is also copied "
                         "from the source images: 3:4 images first, otherwise the largest one."),
                 io.String.Input("subfolder", default="", optional=True,
                     tooltip="Optional folder inside the RefMods save directory, for example celebs or voices."),
@@ -1114,7 +1128,7 @@ class H3RefModCreateFromFolder(io.ComfyNode):
                     identity, multiplier, max_frames, background_retention,
                     audio_max_seconds, audio_max_tokens,
                     audio_budget_policy, max_total_tokens,
-                    _auto_folder_description(sub, concept_type), subfolder,
+                    "", subfolder,
                     save, save_layout, budget_policy, merge, motion_only, extraction_preset,
                     include_images=include_images,
                 )

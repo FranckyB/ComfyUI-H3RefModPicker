@@ -58,6 +58,7 @@ test("weight controls share a row only when both modalities are available", () =
         },
         chainCallback() {},
         queueMicrotask() {},
+        CAPTION_HEIGHT: 24,
     });
     vm.runInContext(source, context);
     const node = { properties: {} };
@@ -76,4 +77,31 @@ test("weight controls share a row only when both modalities are available", () =
     assert.equal(visible()[0].widget, "audio_weight");
     node.properties._vrpHasAudio = false;
     assert.equal(visible().length, 0);
+});
+
+test("browser none selection clears the RefMod and its preview metadata", async () => {
+    let browser;
+    const context = vm.createContext({
+        app: { registerExtension() {} },
+        createFileBrowserModal: (...args) => { browser = args; },
+        findWidget: (node) => node.widget,
+    });
+    vm.runInContext(source, context);
+    const node = {
+        widget: { value: "a.safetensors" },
+        properties: { _vrpPreviewPath: "a.png", _vrpPairedSplit: true, _vrpHasVisual: false, _vrpHasAudio: false },
+        _fb: {
+            root: "/refmods", entry: { path: "/refmods/a.safetensors" }, request: 0,
+            card: { refresh() {}, setWidget(_name, value) { node.widget.value = value; } },
+        },
+    };
+    await context.openBrowser(node);
+    assert.equal(browser[3].showUpTile, true);
+    browser[3].onSelectNone();
+    assert.equal(node.widget.value, "");
+    assert.equal(node._fb.entry, null);
+    assert.equal(node.properties._vrpPreviewPath, "");
+    assert.equal(node.properties._vrpPairedSplit, false);
+    assert.equal(node.properties._vrpHasVisual, true);
+    assert.equal(node.properties._vrpHasAudio, true);
 });

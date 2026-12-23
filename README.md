@@ -27,8 +27,9 @@ For a quick guide to the nodes, see [docs/README.md](docs/README.md).
 To have the Visual Picker pick up a preview image, place the image beside the RefMod using the same base name as the RefMod file.
 
 - For the newer bundle format, the image and the RefMod just need to share the exact same name. Example: `character_refMod.safetensors` with `character_refMod.png`.
-- For older split RefMods, do not name the preview image `_audio` or `_visual`. Use only the shared base name. Example: `character_refMod_visual.safetensors` and `character_refMod_audio.safetensors` should use `character_refMod.png`.
+- For split RefMods, use the shared base name for the preview: `character_refMod_v2_visual.safetensors` and `character_refMod_v2_audio.safetensors` use `character_refMod_v2.png`. `_video` also works in place of `_visual`; the older `character_refMod_visual_v2.safetensors` naming is supported too.
 - When a matching `_visual` and `_audio` pair exists, plus that shared preview image, the picker sees them as one logical item.
+- Separate-file creation puts `_visual` and `_audio` after the complete name; duplicate names get a version such as `_v2`.
 
 
 <p align="center">

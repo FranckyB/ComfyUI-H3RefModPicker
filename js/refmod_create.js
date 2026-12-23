@@ -220,7 +220,7 @@ const ROWS = [
     { widget: "save_layout", label: "Layout", kind: "segment", labels: { bundle: "Bundle", separate_files: "Separate" }, when: saving },
     { widget: "include_images", label: "Pictures", when: saving },
     { section: "Description" },
-    { panel: textPanel("description", "Empty: made from the folder name"), height: 64, widgets: ["description"] },
+    { panel: textPanel("description", "Empty: use description.txt or the folder name"), height: 64, widgets: ["description"] },
 ];
 const CARD_WIDGETS = ROWS.flatMap((row) => row.pair ?? (row.widget ? [row.widget] : [])).concat("description");
 

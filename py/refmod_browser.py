@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from typing import Dict, List, Optional
 
 from .refmod_common import refmods_dir, refmods_dirs
@@ -101,27 +102,40 @@ def safe_file_path(path: str) -> str:
 
 
 def _strip_known_suffix(path_no_ext: str) -> tuple[str, str | None, str | None]:
-    name = os.path.basename(path_no_ext)
-    lower_name = name.lower()
-    for suffix in VISUAL_SUFFIXES:
-        if lower_name.endswith(suffix):
-            return (path_no_ext[:-len(suffix)], "visual", suffix)
-    for suffix in AUDIO_SUFFIXES:
-        if lower_name.endswith(suffix):
-            return (path_no_ext[:-len(suffix)], "audio", suffix)
+    match = re.search(r"_v?\d+$", path_no_ext, re.IGNORECASE)
+    versions = ["", match.group()] if match else [""]
+    for version in versions:
+        stem = path_no_ext[:-len(version)] if version else path_no_ext
+        for kind, suffixes in (("visual", VISUAL_SUFFIXES), ("audio", AUDIO_SUFFIXES)):
+            for suffix in suffixes:
+                if stem.lower().endswith(suffix):
+                    return (stem[:-len(suffix)] + version, kind, suffix)
     return (path_no_ext, None, None)
+
+
+def _split_mod_stems(base: str, suffix: str) -> list[str]:
+    stems = [base + suffix]
+    version = re.search(r"_v?\d+$", base, re.IGNORECASE)
+    if version:
+        stems.append(base[:version.start()] + suffix + version.group())
+    return stems
 
 
 def paired_mod_path(path_no_ext: str, target_kind: str) -> Optional[str]:
     base, current_kind, _suffix = _strip_known_suffix(path_no_ext)
-    if current_kind is None:
+    if current_kind is None or current_kind == target_kind:
         return None
     current_path = path_no_ext + ".safetensors"
     suffixes = VISUAL_FILE_SUFFIXES if target_kind == "visual" else AUDIO_FILE_SUFFIXES
+    legacy = bool(re.search(r"_(?:visual|video|audio)_v?\d+$", path_no_ext, re.IGNORECASE))
     for suffix in suffixes:
-        candidate = base + suffix + ".safetensors"
-        if candidate != current_path and os.path.isfile(candidate):
-            return candidate
+        stems = _split_mod_stems(base, suffix)
+        if legacy:
+            stems.reverse()
+        for stem in stems:
+            candidate = stem + ".safetensors"
+            if candidate != current_path and os.path.isfile(candidate):
+                return candidate
     return None
 
 
