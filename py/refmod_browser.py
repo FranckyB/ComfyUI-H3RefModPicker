@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from typing import Dict, List, Optional
 
 from .refmod_common import refmods_dir, refmods_dirs
@@ -101,27 +102,40 @@ def safe_file_path(path: str) -> str:
 
 
 def _strip_known_suffix(path_no_ext: str) -> tuple[str, str | None, str | None]:
-    name = os.path.basename(path_no_ext)
-    lower_name = name.lower()
-    for suffix in VISUAL_SUFFIXES:
-        if lower_name.endswith(suffix):
-            return (path_no_ext[:-len(suffix)], "visual", suffix)
-    for suffix in AUDIO_SUFFIXES:
-        if lower_name.endswith(suffix):
-            return (path_no_ext[:-len(suffix)], "audio", suffix)
+    match = re.search(r"_v?\d+$", path_no_ext, re.IGNORECASE)
+    versions = ["", match.group()] if match else [""]
+    for version in versions:
+        stem = path_no_ext[:-len(version)] if version else path_no_ext
+        for kind, suffixes in (("visual", VISUAL_SUFFIXES), ("audio", AUDIO_SUFFIXES)):
+            for suffix in suffixes:
+                if stem.lower().endswith(suffix):
+                    return (stem[:-len(suffix)] + version, kind, suffix)
     return (path_no_ext, None, None)
+
+
+def _split_mod_stems(base: str, suffix: str) -> list[str]:
+    stems = [base + suffix]
+    version = re.search(r"_v?\d+$", base, re.IGNORECASE)
+    if version:
+        stems.append(base[:version.start()] + suffix + version.group())
+    return stems
 
 
 def paired_mod_path(path_no_ext: str, target_kind: str) -> Optional[str]:
     base, current_kind, _suffix = _strip_known_suffix(path_no_ext)
-    if current_kind is None:
+    if current_kind is None or current_kind == target_kind:
         return None
     current_path = path_no_ext + ".safetensors"
     suffixes = VISUAL_FILE_SUFFIXES if target_kind == "visual" else AUDIO_FILE_SUFFIXES
+    legacy = bool(re.search(r"_(?:visual|video|audio)_v?\d+$", path_no_ext, re.IGNORECASE))
     for suffix in suffixes:
-        candidate = base + suffix + ".safetensors"
-        if candidate != current_path and os.path.isfile(candidate):
-            return candidate
+        stems = _split_mod_stems(base, suffix)
+        if legacy:
+            stems.reverse()
+        for stem in stems:
+            candidate = stem + ".safetensors"
+            if candidate != current_path and os.path.isfile(candidate):
+                return candidate
     return None
 
 
@@ -250,4 +264,71 @@ def list_browser_dir(path: str = "") -> Dict:
         "parent_path": parent_path,
         "dirs": dirs,
         "mods": mods,
+    }
+
+def file_browser_listing(path: str = "") -> Dict:
+    """``list_browser_dir`` in the shape the shared file browser reads (the
+    same browser as FBnodes): RefMods are its files, each with its preview
+    picture and what it carries as details. Never outside models/refmods."""
+    data = list_browser_dir(path)
+    files = []
+    for mod in data["mods"]:
+        carries = " + ".join(part for part, on in (("Visual", mod["has_visual"]), ("Audio", mod["has_audio"])) if on)
+        concept = mod["concept_type"] if mod["concept_type"] != "generic" else ""
+        try:
+            stat = os.stat(mod["path"])
+            size, modified = stat.st_size, stat.st_mtime
+        except OSError:
+            size = modified = None
+        files.append({
+            "name": mod["name"],
+            "path": mod["path"],
+            "preview": mod["preview_path"],
+            "details": " · ".join(part for part in (carries, concept) if part) or mod["kind"],
+            "size": size,
+            "modified": modified,
+        })
+    return {
+        "ok": True,
+        "mode": "browse",
+        "current_path": data["current_path"],
+        "parent_path": data["parent_path"],
+        "roots": [data["root"]],
+        "dirs": data["dirs"],
+        "files": files,
+    }
+
+
+def folder_browser_listing(path: str = "") -> Dict:
+    """List folders for the creator, which accepts paths anywhere on disk."""
+    import folder_paths
+
+    input_dir = _safe_abspath(folder_paths.get_input_directory())
+    output_dir = _safe_abspath(folder_paths.get_output_directory())
+    raw = str(path or "").strip().strip('"')
+    if not raw:
+        return {"ok": True, "mode": "roots", "roots": [input_dir, output_dir]}
+    expanded = os.path.expanduser(raw)
+    current = _safe_abspath(expanded if os.path.isabs(expanded) else os.path.join(input_dir, expanded))
+    if not os.path.isdir(current):
+        raise ValueError("Folder not found")
+    try:
+        with os.scandir(current) as entries:
+            dirs = [
+                {"name": entry.name, "path": os.path.abspath(entry.path)}
+                for entry in entries
+                if not entry.name.startswith(".") and entry.is_dir()
+            ]
+    except PermissionError as exc:
+        raise ValueError("Access denied") from exc
+    dirs.sort(key=lambda item: item["name"].lower())
+    parent = os.path.dirname(current)
+    return {
+        "ok": True,
+        "mode": "browse",
+        "current_path": current,
+        "parent_path": parent if parent != current else None,
+        "roots": [input_dir, output_dir],
+        "dirs": dirs,
+        "files": [],
     }

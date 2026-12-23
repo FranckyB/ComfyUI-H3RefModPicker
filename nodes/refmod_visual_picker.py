@@ -3,11 +3,17 @@ from __future__ import annotations
 import os
 from typing import Dict, List, Tuple
 
+import numpy as np
 import server
+import torch
+from PIL import Image, ImageOps
 
 from ..py.refmod_browser import (
     PREVIEW_EXTS,
+    _find_preview,
     browser_root,
+    file_browser_listing,
+    folder_browser_listing,
     list_browser_dir,
     paired_mod_path,
     safe_file_path,
@@ -35,6 +41,17 @@ def _load_mods_from_path(mod_path: str) -> List[H3RefMod]:
     if len(_VISUAL_MOD_CACHE) > _VISUAL_MOD_CACHE_MAX:
         _VISUAL_MOD_CACHE.pop(next(iter(_VISUAL_MOD_CACHE)))
     return mods
+
+
+def _preview_image(mod_path: str) -> torch.Tensor:
+    """The RefMod's preview picture (same base name) as an IMAGE, or a small
+    black one when there is none, as Visual LoRA Picker+'s image output."""
+    preview = _find_preview(mod_path[:-len(".safetensors")]) if mod_path else None
+    if not preview:
+        return torch.zeros((1, 64, 64, 3), dtype=torch.float32)
+    with Image.open(preview) as img:
+        picture = np.array(ImageOps.exif_transpose(img).convert("RGB")).astype(np.float32) / 255.0
+    return torch.from_numpy(picture).unsqueeze(0)
 
 
 class H3RefModVisualPicker:
@@ -80,8 +97,8 @@ class H3RefModVisualPicker:
             },
         }
 
-    RETURN_TYPES = ("H3_REF_MODS", "STRING")
-    RETURN_NAMES = ("mods", "prompt_hint")
+    RETURN_TYPES = ("H3_REF_MODS", "STRING", "IMAGE")
+    RETURN_NAMES = ("mods", "prompt_hint", "image")
     FUNCTION = "pick"
     DESCRIPTION = (
         "Pick a RefMod by browsing models/refmods and its subfolders. "
@@ -105,7 +122,7 @@ class H3RefModVisualPicker:
         selected = str(mod_path or "").strip()
         if not selected or selected.lower() == "(none)":
             hint = _prompt_hint(rows)
-            return (rows, hint)
+            return (rows, hint, _preview_image(""))
 
         if strength is not None:
             video_weight = strength
@@ -124,7 +141,7 @@ class H3RefModVisualPicker:
         hint = _prompt_hint(hint_rows)
         if hint:
             print(f"[H3RefModVisualPicker] prompt_hint: {hint}")
-        return (rows, hint)
+        return (rows, hint, _preview_image(safe_file_path(selected)))
 
 
 NODE_CLASS_MAPPINGS = {"H3RefModVisualPicker": H3RefModVisualPicker}
@@ -144,6 +161,19 @@ async def refmod_browser_list(request):
     try:
         data = list_browser_dir(request.query.get("path", "").strip())
         return server.web.json_response({"ok": True, **data})
+    except ValueError as exc:
+        return server.web.json_response({"ok": False, "error": str(exc)}, status=404)
+    except Exception as exc:
+        return server.web.json_response({"ok": False, "error": str(exc)}, status=500)
+
+
+@server.PromptServer.instance.routes.get("/h3refmods/path-browser/list")
+async def refmod_file_browser_list(request):
+    """The listing for the shared file browser (js/file_browser.js)."""
+    try:
+        path = request.query.get("path", "").strip()
+        listing = folder_browser_listing if request.query.get("kind") == "folder" else file_browser_listing
+        return server.web.json_response(listing(path))
     except ValueError as exc:
         return server.web.json_response({"ok": False, "error": str(exc)}, status=404)
     except Exception as exc:

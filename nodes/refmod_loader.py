@@ -10,6 +10,7 @@ import folder_paths
 import server
 
 from ..py.refmod_core import H3RefMod, load_refmods_from_file, read_refmod_meta, refmod_capabilities
+from ..py.refmod_browser import paired_mod_path
 
 from ..py.refmod_common import (
     _prompt_hint,
@@ -161,6 +162,38 @@ def _load_mod(name: str) -> H3RefMod:
     return mods[0]
 
 
+def _paired_audio_name(name: str, lookup=None, names_by_path=None) -> str | None:
+    if lookup is None:
+        lookup = _refresh_mod_lookup()
+    path = lookup.get(name)
+    if path is None:
+        path = _find_mod_path(name)
+    paired = paired_mod_path(path, "audio")
+    if paired is None:
+        return None
+    meta = read_refmod_meta(path)
+    caps = refmod_capabilities(meta) if meta is not None else {}
+    if not caps.get("has_visual") or caps.get("has_audio"):
+        return None
+    audio_path = paired[:-len(".safetensors")]
+    audio_meta = read_refmod_meta(audio_path)
+    audio_caps = refmod_capabilities(audio_meta) if audio_meta is not None else {}
+    if not audio_caps.get("has_audio") or audio_caps.get("has_visual"):
+        return None
+    if names_by_path is None:
+        names_by_path = {value: key for key, value in lookup.items()}
+    return names_by_path.get(audio_path)
+
+
+def _simple_mod_options() -> Dict[str, List[str]]:
+    names = _list_mod_names()
+    lookup = _MOD_PATH_CACHE_VAL
+    names_by_path = {path: name for name, path in lookup.items()}
+    pairs = {name: audio for name in names if (audio := _paired_audio_name(name, lookup, names_by_path)) is not None}
+    hidden = set(pairs.values())
+    return {"hidden": [name for name in names if name in hidden], "paired": list(pairs)}
+
+
 def _mod_capabilities(name: str) -> Dict[str, bool]:
     path = _find_mod_path(name)
     meta = read_refmod_meta(path)
@@ -169,7 +202,7 @@ def _mod_capabilities(name: str) -> Dict[str, bool]:
     caps = refmod_capabilities(meta)
     return {
         "has_visual": bool(caps.get("has_visual", False)),
-        "has_audio": bool(caps.get("has_audio", False)),
+        "has_audio": bool(caps.get("has_audio", False)) or _paired_audio_name(name) is not None,
     }
 
 
@@ -247,6 +280,10 @@ class H3RefModLoader:
             video_weight = weight
             audio_weight = weight
         loaded = _load_mods(mod)
+        if not any(item.kind == "audio" for item in loaded):
+            audio_name = _paired_audio_name(mod)
+            if audio_name is not None:
+                loaded.extend(_load_mods(audio_name))
         summaries = []
         hint_rows = list(mods) if mods is not None else []
         for item in loaded:
@@ -269,6 +306,14 @@ NODE_CLASS_MAPPINGS = {
 NODE_DISPLAY_NAME_MAPPINGS = {
     "H3RefModLoader": "Load H3 RefMod Simple"
 }
+
+
+@server.PromptServer.instance.routes.get("/h3refmods/refmod-loader/options")
+async def refmod_loader_options(request):
+    try:
+        return server.web.json_response({"ok": True, **_simple_mod_options()})
+    except Exception as exc:
+        return server.web.json_response({"ok": False, "error": str(exc)}, status=500)
 
 
 @server.PromptServer.instance.routes.get("/h3refmods/refmod-loader/capabilities")
