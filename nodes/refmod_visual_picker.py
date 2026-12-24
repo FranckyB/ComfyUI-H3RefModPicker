@@ -54,6 +54,12 @@ def _preview_image(mod_path: str) -> torch.Tensor:
     return torch.from_numpy(picture).unsqueeze(0)
 
 
+def _pick_result(rows, hint, preview):
+    # A ui payload is what makes ComfyUI send executed. The card then reloads
+    # the matching RefMod picture; it does not need a temp copy.
+    return {"ui": {"preview": [True]}, "result": (rows, hint, preview)}
+
+
 class H3RefModVisualPicker:
     """Pick a RefMod by browsing models/refmods thumbnails and append it to a bundle."""
 
@@ -122,7 +128,7 @@ class H3RefModVisualPicker:
         selected = str(mod_path or "").strip()
         if not selected or selected.lower() == "(none)":
             hint = _prompt_hint(rows)
-            return (rows, hint, _preview_image(""))
+            return _pick_result(rows, hint, _preview_image(""))
 
         if strength is not None:
             video_weight = strength
@@ -141,7 +147,7 @@ class H3RefModVisualPicker:
         hint = _prompt_hint(hint_rows)
         if hint:
             print(f"[H3RefModVisualPicker] prompt_hint: {hint}")
-        return (rows, hint, _preview_image(safe_file_path(selected)))
+        return _pick_result(rows, hint, _preview_image(safe_file_path(selected)))
 
 
 NODE_CLASS_MAPPINGS = {"H3RefModVisualPicker": H3RefModVisualPicker}

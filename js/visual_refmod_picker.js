@@ -17,7 +17,7 @@ import { mountCard } from "./fbui/card.js";
 import { button, ICONS } from "./fbui/controls.js";
 import { chainCallback, el } from "./fbui/dom.js";
 import { CAPTION_HEIGHT } from "./fbui/theme.js";
-import { findWidget, hideInputsInDef } from "./fbui/widgets.js";
+import { findWidget, hideInputsInDef, suppressCorePreview } from "./fbui/widgets.js";
 
 const NODE_NAME = "H3RefModVisualPicker";
 const NONE = "(none)";
@@ -60,6 +60,88 @@ const current = (node) => {
     return value && value.toLowerCase() !== NONE ? value : "";
 };
 
+const sameModPath = (a, b, root) => {
+    if (!a || !b) return false;
+    return pathsEqual(a, b) || pathsEqual(resolveFromRoot(a, root), resolveFromRoot(b, root));
+};
+
+const folderForCurrent = (node) => dirnameOf(current(node)) || node.properties?._vrpModDir || "";
+
+// Saved paths are usually relative to models/refmods, but a restore can also
+// hand back just the file name. Match the listed folder by either form.
+function findListed(node, path) {
+    if (!path) return null;
+    const fb = node._fb;
+    const absolute = resolveFromRoot(path, fb.root);
+    const exact = fb.mods.find((entry) => pathsEqual(entry.path, absolute));
+    if (exact) return exact;
+    const base = basenameOf(path).toLowerCase();
+    const matches = fb.mods.filter((entry) => basenameOf(entry.path).toLowerCase() === base);
+    if (matches.length <= 1) return matches[0] ?? null;
+    const dir = node.properties?._vrpModDir || "";
+    return matches.find((entry) => pathsEqual(dirnameOf(relativeToRoot(entry.path, fb.root)), dir)) ?? matches[0];
+}
+
+function entryForCurrent(node) {
+    const path = current(node);
+    if (!path) return null;
+    return findListed(node, path) ?? storedEntry(node);
+}
+
+// Load Image re-reads its combo and reloads the preview: once on the
+// callback, and again on the next frame because configure restores the
+// value without firing that callback. Workflow execution redraws the node
+// from that same widget value.
+function refreshFromWidget(node) {
+    syncFromWidget(node, true);
+}
+
+// A saved FLOAT that survived a layout shift is a finite number. Empty
+// strings, nulls and blanks are the old preview widget, not a weight.
+function finiteWeight(value) {
+    if (typeof value === "number") return Number.isFinite(value) ? value : null;
+    if (typeof value !== "string" || !value.trim()) return null;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+}
+
+function namedWeight(named, names) {
+    for (const name of names) {
+        const value = finiteWeight(named?.[name]);
+        if (value !== null) return value;
+    }
+    return null;
+}
+
+// Old picker saves kept extra JS widgets in widgets_values:
+//   [mod_path, "", video, audio] after serialize:false hid the Python weights
+//   [mod_path, null, null, null, null, "", video, audio] with every widget
+// The card now restores [mod_path, video_weight, audio_weight], so those
+// older arrays land the preview's empty string on video_weight.
+function restoreWeights(node, info) {
+    const named = info?.widgets_values_named || {};
+    const values = Array.isArray(info?.widgets_values) ? info.widgets_values : [];
+    const videoWidget = findWidget(node, "video_weight");
+    const audioWidget = findWidget(node, "audio_weight");
+    let video = null;
+    let audio = null;
+    // A non-numeric second slot is the old preview widget. After the card
+    // conversion that slot is video_weight, so both weights have to be read
+    // from the old positions rather than from the shifted live widgets.
+    const shiftedPreview = values.length >= 4 && finiteWeight(values[1]) === null;
+    if (shiftedPreview && finiteWeight(values[2]) !== null && finiteWeight(values[3]) !== null) {
+        video = finiteWeight(values[2]);
+        audio = finiteWeight(values[3]);
+    } else if (shiftedPreview && values.length >= 8) {
+        video = finiteWeight(values[values.length - 2]);
+        audio = finiteWeight(values[values.length - 1]);
+    }
+    video = video ?? finiteWeight(videoWidget?.value) ?? namedWeight(named, ["video_weight", "video_weight#1", "strength"]) ?? 1;
+    audio = audio ?? finiteWeight(audioWidget?.value) ?? namedWeight(named, ["audio_weight", "audio_weight#1", "audio_strength"]) ?? 1;
+    if (videoWidget) videoWidget.value = video;
+    if (audioWidget) audioWidget.value = audio;
+}
+
 async function refmodsRoot() {
     try {
         const response = await api.fetchApi("/h3refmods/refmod-browser/root");
@@ -90,24 +172,56 @@ async function openFolder(node, folder) {
     fb.mods = data.mods || [];
     const listed = data.current_path || fb.root;
     node.properties._vrpModDir = pathsEqual(listed, fb.root) ? "" : relativeToRoot(listed, fb.root);
-    const absolute = resolveFromRoot(current(node), fb.root);
-    fb.entry = fb.mods.find((entry) => pathsEqual(entry.path, absolute)) ?? storedEntry(node);
+    rememberEntry(node, entryForCurrent(node));
     showPicture(node);
 }
 
 // The picked RefMod as remembered in the node's properties, when its folder
-// is not the one listed.
+// is not the one listed. Saved preview and modality belong to _vrpModPath;
+// a later widget restore must not reuse them for a different file.
 function storedEntry(node) {
     const path = current(node);
     if (!path) return null;
     const props = node.properties;
+    const remembered = sameModPath(props._vrpModPath, path, node._fb.root) || !props._vrpModPath;
     return {
         path: resolveFromRoot(path, node._fb.root),
-        preview_path: resolveFromRoot(props._vrpPreviewPath || "", node._fb.root),
-        paired_split: Boolean(props._vrpPairedSplit),
-        has_visual: typeof props._vrpHasVisual === "boolean" ? props._vrpHasVisual : true,
-        has_audio: typeof props._vrpHasAudio === "boolean" ? props._vrpHasAudio : true,
+        preview_path: remembered ? resolveFromRoot(props._vrpPreviewPath || "", node._fb.root) : "",
+        paired_split: remembered ? Boolean(props._vrpPairedSplit) : false,
+        has_visual: remembered && typeof props._vrpHasVisual === "boolean" ? props._vrpHasVisual : true,
+        has_audio: remembered && typeof props._vrpHasAudio === "boolean" ? props._vrpHasAudio : true,
     };
+}
+
+function rememberEntry(node, entry) {
+    const fb = node._fb;
+    const props = node.properties;
+    fb.entry = entry?.path ? entry : null;
+    props._vrpModPath = relativeToRoot(fb.entry?.path || "", fb.root);
+    props._vrpPreviewPath = relativeToRoot(fb.entry?.preview_path || "", fb.root);
+    props._vrpPairedSplit = Boolean(fb.entry?.paired_split);
+    props._vrpHasVisual = fb.entry ? hasVisual(fb.entry) : true;
+    props._vrpHasAudio = fb.entry ? hasAudio(fb.entry) : true;
+}
+
+// Timeline tools and other packs write mod_path and fire its callback. The
+// card refresh only redraws fb.entry, so the picker has to follow the widget.
+function syncFromWidget(node, force = false) {
+    const fb = node._fb;
+    if (!fb?.card) return;
+    const path = current(node);
+    if (!path) {
+        if (!fb.entry) return;
+        rememberEntry(node, null);
+        showPicture(node);
+        return;
+    }
+    const listed = findListed(node, path);
+    const next = listed ?? storedEntry(node);
+    if (!force && fb.entry && next && pathsEqual(fb.entry.path, next.path) && (fb.entry.preview_path || "") === (next.preview_path || "")) return;
+    rememberEntry(node, next);
+    showPicture(node);
+    if (!listed) openFolder(node, folderForCurrent(node));
 }
 
 async function showPicture(node) {
@@ -126,15 +240,14 @@ async function showPicture(node) {
     picture.src = api.apiURL(`/h3refmods/refmod-browser/file?${new URLSearchParams({ path: preview })}`);
 }
 
+// Execution is the cue to reload the matching picture for the current RefMod.
+function showExecutedPicture(node) {
+    refreshFromWidget(node);
+}
+
 function pick(node, entry) {
-    const fb = node._fb;
-    const props = node.properties;
-    fb.entry = entry?.path ? entry : null;
-    props._vrpPreviewPath = relativeToRoot(fb.entry?.preview_path || "", fb.root);
-    props._vrpPairedSplit = Boolean(fb.entry?.paired_split);
-    props._vrpHasVisual = fb.entry ? hasVisual(fb.entry) : true;
-    props._vrpHasAudio = fb.entry ? hasAudio(fb.entry) : true;
-    fb.card.setWidget("mod_path", relativeToRoot(fb.entry?.path || "", fb.root));
+    rememberEntry(node, entry);
+    node._fb.card.setWidget("mod_path", relativeToRoot(node._fb.entry?.path || "", node._fb.root));
     showPicture(node);
 }
 
@@ -146,7 +259,7 @@ async function openBrowser(node) {
     // The shared file browser (as in FBnodes), kept to models/refmods.
     createFileBrowserModal("", async (absPath) => {
         await openFolder(node, dirnameOf(absPath));
-        pick(node, fb.mods.find((entry) => pathsEqual(entry.path, absPath)) ?? { path: absPath });
+        pick(node, findListed(node, absPath) ?? { path: absPath });
     }, "input", {
         initialPath,
         selectedAbsPath: value ? resolveFromRoot(value, fb.root) : "",
@@ -220,6 +333,7 @@ function picturePanel(node) {
             const has = Boolean(fb.picture);
             img.hidden = !has;
             if (has && img.src !== fb.picture.src) img.src = fb.picture.src;
+            if (!has) img.removeAttribute("src");
             empty.textContent = has ? "" : !fb.entry ? "Click to pick a RefMod" : hasVisual(fb.entry) ? "No picture for this RefMod" : "Audio-only RefMod";
         },
     };
@@ -259,6 +373,7 @@ function installArrowKeys() {
 
 function setupNode(node) {
     node.properties ??= {};
+    suppressCorePreview(node);
     const fb = { request: 0, root: "", mods: [], entry: null, picture: null, configured: false };
     node._fb = fb;
 
@@ -279,19 +394,28 @@ function setupNode(node) {
     const card = fb.card.root;
     card.addEventListener("pointerenter", () => { hovered = node; });
     card.addEventListener("pointerleave", () => { if (hovered === node) hovered = null; });
+    chainCallback(findWidget(node, "mod_path"), "callback", () => refreshFromWidget(node));
     chainCallback(node, "onMouseEnter", () => { hovered = node; });
     chainCallback(node, "onMouseLeave", () => { if (hovered === node) hovered = null; });
     chainCallback(node, "onRemoved", () => { if (hovered === node) hovered = null; });
+    chainCallback(node, "onExecuted", () => showExecutedPicture(node));
 
-    const restore = () => openFolder(node, node.properties._vrpModDir || dirnameOf(current(node)));
-    chainCallback(node, "onConfigure", () => {
+    const restore = () => openFolder(node, folderForCurrent(node));
+    chainCallback(node, "onConfigure", (info) => {
         fb.configured = true;
+        restoreWeights(node, info);
         restore();
+        requestAnimationFrame(() => refreshFromWidget(node));
     });
-    queueMicrotask(() => {
-        if (fb.configured) return;
-        node.setSize([Math.max(MIN_WIDTH, node.size[0]), Math.max(480, node.size[1])]);
-        restore();
+    chainCallback(node, "onDrawBackground", () => syncFromWidget(node));
+    // The restored widget value is not on the node yet when the node is
+    // created, and configure does not call the widget callback.
+    requestAnimationFrame(() => {
+        if (!fb.configured) {
+            node.setSize([Math.max(MIN_WIDTH, node.size[0]), Math.max(480, node.size[1])]);
+            restore();
+        }
+        refreshFromWidget(node);
     });
 }
 
@@ -299,6 +423,11 @@ app.registerExtension({
     name: "H3RefModPicker.VisualRefModPicker",
     setup() {
         installArrowKeys();
+        api.addEventListener("execution_start", () => {
+            for (const node of app.graph?._nodes ?? []) {
+                if (node.type === NODE_NAME || node.comfyClass === NODE_NAME) syncFromWidget(node);
+            }
+        });
     },
     beforeRegisterNodeDef(nodeType, nodeData) {
         if (nodeData.name !== NODE_NAME) return;
