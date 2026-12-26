@@ -19,6 +19,7 @@ Thumbs.db
 # Tooling
 .history/
 *.code-workspace
-test/
-AGENTS.md
-PROGRESS.md
+
+# User data
+user
+test
