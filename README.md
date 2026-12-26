@@ -34,7 +34,7 @@ With **Per Image**, both presets use spare tokens to retain detail up to **Max S
 
 ## Preview image naming
 
-To have the Visual Picker pick up a preview image, place the image beside the RefMod using the same base name as the RefMod file.
+Place a preview beside the RefMod using the same base name. Preview can be either an image or video.
 
 - For the newer bundle format, the image and the RefMod just need to share the exact same name. Example: `character_refMod.safetensors` with `character_refMod.png`.
 - For split RefMods, use the shared base name for the preview: `character_refMod_v2_visual.safetensors` and `character_refMod_v2_audio.safetensors` use `character_refMod_v2.png`. `_video` also works in place of `_visual`; the older `character_refMod_visual_v2.safetensors` naming is supported too.

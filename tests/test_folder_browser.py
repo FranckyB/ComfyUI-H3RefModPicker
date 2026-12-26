@@ -131,6 +131,18 @@ class FolderBrowserTests(unittest.TestCase):
         self.assertFalse(entry["paired_split"])
         self.assertFalse(entry["has_audio"])
 
+    def test_video_preview_matches_bundles_and_split_pairs_without_replacing_stills(self):
+        for ext in browser.VIDEO_PREVIEW_EXTS:
+            with self.subTest(ext=ext), tempfile.TemporaryDirectory() as folder:
+                base = Path(folder) / "Example_v2"
+                video = base.with_suffix(ext)
+                video.touch()
+                self.assertEqual(browser._find_preview(str(base)), str(video))
+                visual = str(base) + "_visual"
+                self.assertEqual(browser._find_preview(visual), str(video))
+                Path(visual + ".jpg").touch()
+                self.assertEqual(browser._find_preview(visual), visual + ".jpg")
+
     def test_picker_loads_versioned_split_pair(self):
         tree = ast.parse((ROOT / "nodes/refmod_visual_picker.py").read_text(encoding="utf-8"))
         tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_load_mods_from_path"]

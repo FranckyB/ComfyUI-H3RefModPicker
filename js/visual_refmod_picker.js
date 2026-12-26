@@ -12,7 +12,8 @@
 
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { createFileBrowserModal } from "./file_browser.js";
+import { installPortraitResize } from "./common/portrait_resize.js";
+import { createFileBrowserModal, playOnHover, previewFrameUrl } from "./file_browser.js";
 import { mountCard } from "./fbui/card.js";
 import { button, ICONS } from "./fbui/controls.js";
 import { chainCallback, el } from "./fbui/dom.js";
@@ -234,6 +235,11 @@ async function showPicture(node) {
     fb.card.refresh();
     const preview = fb.entry && hasVisual(fb.entry) ? fb.entry.preview_path : "";
     if (!preview) return;
+    if (/\.(mp4|webm|mov|avi)$/i.test(preview)) {
+        fb.picture = { src: previewFrameUrl(preview, 720), video: preview };
+        fb.card.refresh();
+        return;
+    }
     const picture = new Image();
     picture.onload = () => {
         if (request !== fb.request) return;
@@ -269,6 +275,7 @@ async function openBrowser(node) {
         onSelectNone: () => pick(node, null),
         showUpTile: true,
         formatFileName: name => name.replace(/\.safetensors$/i, ""),
+        videoPreviews: true,
         thumbnailRatio: PORTRAIT_RATIO,
         thumbnailWidths: { grid: 180, icon: 110 },
         places: [{ label: "RefMods", title: "The models/refmods folder", path: refmodsRoot }],
@@ -326,18 +333,21 @@ function refmodControl(node) {
 function picturePanel(node) {
     const fb = node._fb;
     const stage = el("div", "fbui-stage");
+    fb.stage = stage;
     const empty = el("div", "fbui-stage-empty");
     const img = el("img");
     img.draggable = false;
     // Fit a centered portrait inside the resizable stage. Only crop the preview.
     stage.style.containerType = "size";
-    Object.assign(img.style, {
+    const portrait = {
         width: `min(100%, 100cqh * ${PORTRAIT_RATIO})`,
         height: `min(100%, 100cqw / (${PORTRAIT_RATIO}))`,
         margin: "auto",
         objectFit: "cover",
         objectPosition: "center",
-    });
+    };
+    Object.assign(img.style, portrait);
+    let shown;
     stage.append(img, empty);
     stage.style.cursor = "pointer";
     stage.title = "Click to browse for a RefMod";
@@ -346,10 +356,15 @@ function picturePanel(node) {
         element: stage,
         sync() {
             const has = Boolean(fb.picture);
+            if (shown !== fb.picture) {
+                shown = fb.picture;
+                fb.stopPreview?.();
+                fb.stopPreview = shown?.video ? playOnHover(stage, shown.video, portrait) : null;
+            }
             img.hidden = !has;
             if (has && img.src !== fb.picture.src) img.src = fb.picture.src;
             if (!has) img.removeAttribute("src");
-            empty.textContent = has ? "" : !fb.entry ? "Click to pick a RefMod" : hasVisual(fb.entry) ? "No picture for this RefMod" : "Audio-only RefMod";
+            empty.textContent = has ? "" : !fb.entry ? "Click to pick a RefMod" : hasVisual(fb.entry) ? "No preview for this RefMod" : "Audio-only RefMod";
         },
     };
 }
@@ -407,7 +422,11 @@ function setupNode(node) {
     chainCallback(findWidget(node, "mod_path"), "callback", () => refreshFromWidget(node));
     chainCallback(node, "onMouseEnter", () => { hovered = node; });
     chainCallback(node, "onMouseLeave", () => { if (hovered === node) hovered = null; });
-    chainCallback(node, "onRemoved", () => { if (hovered === node) hovered = null; });
+    chainCallback(node, "onRemoved", () => {
+        if (hovered === node) hovered = null;
+        fb.request++;
+        fb.stopPreview?.();
+    });
     chainCallback(node, "onExecuted", () => showExecutedPicture(node));
 
     const restore = () => openFolder(node, folderForCurrent(node));
@@ -433,6 +452,7 @@ app.registerExtension({
     name: "H3RefModPicker.VisualRefModPicker",
     setup() {
         installArrowKeys();
+        installPortraitResize(app, NODE_NAME, MIN_WIDTH, STAGE_MIN_HEIGHT);
         api.addEventListener("execution_start", () => {
             for (const node of app.graph?._nodes ?? []) {
                 if (node.type === NODE_NAME || node.comfyClass === NODE_NAME) syncFromWidget(node);

@@ -1,0 +1,15 @@
+[project]
+name = "H3RefModPicker"
+description = "Add-on to MiniMaxH3Mod, adds a Visual RefMod Picker and a RefMod Batch Creator"
+version = "0.3.1"
+license = "MIT License"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/FranckyB/ComfyUI-H3RefModPicker"
+
+[tool.comfy]
+PublisherId = "franckyb"
+DisplayName = "ComfyUI-H3RefModPicker"
+Icon = ""

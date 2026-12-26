@@ -102,6 +102,7 @@ test("browser none selection clears the RefMod and its preview metadata", async 
     assert.equal(browser[3].showUpTile, true);
     assert.equal(browser[3].formatFileName("example.v2.SAFETENSORS"), "example.v2");
     assert.equal(browser[3].formatFileName("example.safetensors.png"), "example.safetensors.png");
+    assert.equal(browser[3].videoPreviews, true);
     assert.equal(browser[3].thumbnailRatio, "2 / 3");
     assert.deepEqual({ ...browser[3].thumbnailWidths }, { grid: 180, icon: 110 });
     browser[3].onSelectNone();
@@ -368,4 +369,34 @@ test("portrait sizing applies only to newly created pickers", () => {
         initialize();
         assert.deepEqual(node.size, saved ? [270, 480] : [240, 500]);
     }
+});
+
+test("visual previews reuse the hover player and release it for audio-only entries", async () => {
+    const context = vm.createContext({
+        app: { registerExtension() {} },
+        el: () => ({
+            style: {}, addEventListener() {},
+            append(...children) { this.children = children; },
+            removeAttribute(key) { delete this[key]; },
+        }),
+        previewFrameUrl: path => "still:" + path,
+        playOnHover(stage, path, style) {
+            stage.playing = { path, style };
+            return () => { stage.playing = null; };
+        },
+    });
+    vm.runInContext(source, context);
+    const fb = { request: 0, entry: { preview_path: "example.webm", has_visual: true } };
+    const node = { _fb: fb };
+    const panel = context.picturePanel(node);
+    fb.card = { refresh: panel.sync };
+    await context.showPicture(node);
+    const [image] = panel.element.children;
+    assert.equal(image.src, "still:example.webm");
+    assert.equal(panel.element.playing.path, "example.webm");
+    assert.equal(panel.element.playing.style.height, image.style.height);
+    fb.entry.has_visual = false;
+    await context.showPicture(node);
+    assert.equal(panel.element.playing, null);
+    assert.equal(image.hidden, true);
 });

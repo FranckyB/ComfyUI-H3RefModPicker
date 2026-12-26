@@ -10,14 +10,14 @@ export const BROWSER_ROUTES = {
     list: "/h3refmods/path-browser/list",
     file: "/h3refmods/refmod-browser/file",
     remove: "",
-    videoFrame: "",
+    videoFrame: "/h3refmods/refmod-browser/video-frame",
 };
 
 // No Custom folder in this pack; the browser is opened with custom: null.
 export const getCustomPresetPath = () => "";
 export const setCustomPresetPath = async () => {};
 
-/** URL of a RefMod's preview picture (the backend serves only those). */
+/** URL of a RefMod's image or video preview (the backend serves only those). */
 export function mediaFileUrl(absPath) {
     return api.apiURL(`${BROWSER_ROUTES.file}?path=${encodeURIComponent(absPath)}`);
 }

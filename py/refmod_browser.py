@@ -9,6 +9,7 @@ from .refmod_core import read_refmod_meta, refmod_capabilities
 
 
 PREVIEW_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+VIDEO_PREVIEW_EXTS = (".mp4", ".webm", ".mov", ".avi")
 HIDDEN_BROWSER_DIRS = {"graph_presets"}
 VISUAL_SUFFIXES = ("_visual", "_video")
 AUDIO_SUFFIXES = ("_audio",)
@@ -144,11 +145,13 @@ def _find_preview(path_no_ext: str) -> Optional[str]:
     base, kind, _suffix = _strip_known_suffix(path_no_ext)
     if kind is not None:
         candidates.insert(0, base)
-    for stem in candidates:
-        for ext in PREVIEW_EXTS:
-            candidate = stem + ext
-            if os.path.isfile(candidate):
-                return candidate
+    # Preserve existing still images, including split-specific names.
+    for extensions in (PREVIEW_EXTS, VIDEO_PREVIEW_EXTS):
+        for stem in candidates:
+            for ext in extensions:
+                candidate = stem + ext
+                if os.path.isfile(candidate):
+                    return candidate
     return None
 
 

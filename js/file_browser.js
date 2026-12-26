@@ -26,6 +26,7 @@
  *                                      one file on disk)
  *     thumbnailWidths                 optional minimum card widths in pixels by view
  *     formatFileName                 optional file label formatter for cards and rows
+ *     videoPreviews                   play video sidecars on hover
  *     thumbnailRatio                  optional CSS aspect ratio for grid and tile previews
  *     showUpTile                       show a Back tile in thumbnail views
  *     onSelectNone                     show a (none) entry that invokes this callback
@@ -214,10 +215,15 @@ function showVideoThumb(holder, path, { refresh = false } = {}) {
     img.src = api.apiURL(`${BROWSER_ROUTES.videoFrame}?${new URLSearchParams({ filename: path, position: "0" })}`);
 }
 
+export function previewFrameUrl(path, size) {
+    const params = new URLSearchParams({ filename: path, position: "0", size });
+    return api.apiURL(`${BROWSER_ROUTES.videoFrame}?${params}`);
+}
+
 // Resting on a video plays it in its tile, muted and looping (as AusBoss's
 // media picker does); one the browser cannot play keeps its still.
 const HOVER_PLAY_DELAY = 150;
-function playOnHover(thumb, path) {
+export function playOnHover(thumb, path, style) {
     let timer = 0;
     let player = null;
     const stop = () => {
@@ -228,15 +234,24 @@ function playOnHover(thumb, path) {
         player.remove();
         player = null;
     };
-    thumb.addEventListener("pointerenter", () => {
+    const start = () => {
+        stop();
         timer = setTimeout(() => {
             player = Object.assign(el("video", "hover-play"), { muted: true, loop: true, autoplay: true, playsInline: true });
+            if (style) Object.assign(player.style, style);
             player.addEventListener("error", stop);
             player.src = mediaFileUrl(path);
             thumb.append(player);
         }, HOVER_PLAY_DELAY);
-    });
+    };
+    thumb.addEventListener("pointerenter", start);
     thumb.addEventListener("pointerleave", stop);
+    if (thumb.isConnected && thumb.matches(":hover")) start();
+    return () => {
+        stop();
+        thumb.removeEventListener("pointerenter", start);
+        thumb.removeEventListener("pointerleave", stop);
+    };
 }
 
 function clearThumbCache() {
@@ -576,6 +591,7 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
         width: "min(1304px, 95vw)",
         height: "min(1185px, 92vh)",
         onClose: () => {
+            stopPreviews();
             stopAudio();
             document.removeEventListener("keydown", onKey, true);
             for (const type of sideButtonEvents) window.removeEventListener(type, onSideButton, true);
@@ -723,7 +739,12 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
         const card = el("div", "fbnodes-browser-card");
         const thumb = el("div", "thumb");
         if (kind === "file") {
-            fillThumb(thumb, entry);
+            if (options.videoPreviews && entry.preview && fileType(entry.preview) === "video") {
+                showImage(thumb, previewFrameUrl(entry.preview, 360));
+                item.disposePreview = playOnHover(thumb, entry.preview, { objectFit: "cover" });
+            } else {
+                fillThumb(thumb, entry);
+            }
             const time = (entry.type === "video" || entry.type === "audio") && formatDuration(entry.duration);
             if (time) thumb.append(el("span", "chip-time", time));
             if (entry.type === "video") playOnHover(thumb, entry.path);
@@ -801,7 +822,12 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
         return (result || byName) * state.sort.dir;
     }
 
+    function stopPreviews() {
+        for (const item of state.items) item.disposePreview?.();
+    }
+
     function render() {
+        stopPreviews();
         stopAudio();
         const list = state.view === "list";
         items.className = `fbnodes-browser-items ${state.view}`;
@@ -889,6 +915,7 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
 
     // ---- loading a folder
     async function load() {
+        stopPreviews();
         const request = ++state.request;
         if (selectButton) selectButton.disabled = true;
         items.className = `fbnodes-browser-items ${state.view}`;
