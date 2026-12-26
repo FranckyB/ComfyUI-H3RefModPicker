@@ -89,8 +89,8 @@ def _prompt_hint(loads) -> str:
     retyping each mod's description by hand. Mods with no description are
     skipped — a bare concept_type with nothing to say isn't a useful clue.
     """
-    parts = []
-    for mod, _strength in loads:
-        if mod.description:
-            parts.append(f"{mod.concept_type}: {mod.description}")
-    return "; ".join(parts)
+    # Per Image members share a description. Keep each pair in first-seen order.
+    hints = dict.fromkeys(
+        (mod.concept_type, mod.description) for mod, _strength in loads if mod.description
+    )
+    return "; ".join(f"{concept}: {description}" for concept, description in hints)

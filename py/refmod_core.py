@@ -229,8 +229,8 @@ def save_refmod_bundle(path_no_ext: str, name: str, mods: List["H3RefMod"]) -> s
     unique = list({id(mod): mod for mod in mods}.values())
     if not unique:
         raise ValueError("RefMod bundle is empty.")
-    if sum(bool(mod.enc_frames) for mod in unique) > 1:
-        raise ValueError("Save RefMods with encoder pictures in separate files when more than one member has pictures.")
+    if len(unique) > 256:
+        raise ValueError("RefMod bundles support at most 256 members.")
     metadata = {
         "_format_version": 5,
         "kind": "bundle",
@@ -241,8 +241,14 @@ def save_refmod_bundle(path_no_ext: str, name: str, mods: List["H3RefMod"]) -> s
         f"ref_{idx}": mod.latent.detach().cpu().contiguous().clone()
         for idx, mod in enumerate(unique)
     }
-    for mod in unique:
-        tensors.update({key: value.contiguous() for key, value in mod.enc_frames.items()})
+    multiple = sum(bool(mod.enc_frames) for mod in unique) > 1
+    for idx, mod in enumerate(unique):
+        if not mod.enc_frames:
+            continue
+        prefix = f"member_{idx}_" if multiple else ""
+        if multiple:
+            metadata["members"][idx]["encoder_images"] = {"prefix": prefix + "enc_"}
+        tensors.update({prefix + key: value.contiguous() for key, value in mod.enc_frames.items()})
     destination = path_no_ext + ".safetensors"
     directory = os.path.dirname(destination) or "."
     os.makedirs(directory, exist_ok=True)
