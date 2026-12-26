@@ -2,7 +2,7 @@
 ComfyUI-H3RefModPicker — Addons to MiniMaxH3Mod, adds a visual picker and a batch creation tool.
 """
 
-__author__      = "FranckB"
+__author__      = "FranckyB"
 __version__         = "0.3.1"
 
 from .nodes import refmod_apply
