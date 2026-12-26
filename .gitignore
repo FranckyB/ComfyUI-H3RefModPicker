@@ -20,3 +20,5 @@ Thumbs.db
 .history/
 *.code-workspace
 test/
+AGENTS.md
+PROGRESS.md

@@ -2,14 +2,15 @@
 
 Companion add-on for [ComfyUI-MiniMaxH3Mod](https://github.com/Luisacaotica/ComfyUI-MiniMaxH3Mod)
 
-The new **[Identity+ preset](#identity-presets)** in **Create H3 RefMod From Folder** can preserve more detail in a single RefMod compatible with both **MiniMax H3 Image** and **MiniMax H3 Video**. Use **Apply H3 RefMod Simple** the same way in either workflow. H3 Image automatically skips RefMod audio conditioning.
-
 This add-on can work alongside **MiniMaxH3Mod**. It provides a small, focused subset of RefMod features: a Visual Picker, a simple loader, an apply axis, a batch Create From Folder node, and grounded RefMods-to-Video generation with an optional reference collector. It keeps compatibility with both the original RefMod format and the newer bundle format.
 
 If you want the fuller MiniMax H3 RefMod toolset and more creation/apply options, the recommended install is [ComfyUI-MiniMaxH3Mod](https://github.com/Luisacaotica/ComfyUI-MiniMaxH3Mod).
 
 
 ## Appearance
+
+**Better Minimax Image Support in 0.3.1:** The new **[Identity+ preset](#identity-presets)** in **Create H3 RefMod From Folder** can preserve more detail in a single RefMod compatible with both **MiniMax H3 Image** and **MiniMax H3 Video**. Use **Apply H3 RefMod Simple** the same way in either workflow. H3 Image automatically skips RefMod audio conditioning.
+
 
 **UI update in 0.3.0:** H3 RefMod Picker has a refreshed look across its nodes.
 
