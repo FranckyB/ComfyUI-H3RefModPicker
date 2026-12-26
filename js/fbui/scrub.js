@@ -121,7 +121,7 @@ export function makeScrub(options = {}) {
   input.inputMode = "decimal";
   input.readOnly = true;
   input.value = format(current);
-  input.title = `${opts.title ? `${opts.title} ` : ""}Hold and drag right/up to raise, left/down to lower; click to type; Shift = fine.`;
+  input.title = `${opts.title ? `${opts.title} ` : ""}Drag left to decrease or right to increase. Click to type. Hold Shift for fine adjustments.`;
 
   const commit = (value) => {
     const next = quantize(value, opts);
@@ -132,36 +132,29 @@ export function makeScrub(options = {}) {
   };
   const settle = () => opts.onSettle?.();
 
-  // Press and drag either way: right or up raises the value, left or down
-  // lowers it. The axis is the one the drag starts along.
   let drag = null;
-  const travel = (event) => (drag.axis === "y" ? drag.y - event.clientY : event.clientX - drag.x);
   input.addEventListener("pointerdown", (event) => {
     if (event.button !== 0 || !input.readOnly) return;
-    drag = { x: event.clientX, y: event.clientY, start: current, scrubbed: false, fine: event.shiftKey, axis: "x" };
+    drag = { x: event.clientX, start: current, scrubbed: false, fine: event.shiftKey };
     input.setPointerCapture(event.pointerId);
     event.preventDefault();
   });
   input.addEventListener("pointermove", (event) => {
     if (!drag) return;
     const dx = event.clientX - drag.x;
-    const dy = event.clientY - drag.y;
-    if (!drag.scrubbed && Math.max(Math.abs(dx), Math.abs(dy)) > SCRUB_DEAD_ZONE) {
+    if (!drag.scrubbed && Math.abs(dx) > SCRUB_DEAD_ZONE) {
       drag.scrubbed = true;
-      drag.axis = Math.abs(dy) > Math.abs(dx) ? "y" : "x";
       drag.fine = event.shiftKey;
     }
     if (!drag.scrubbed) return;
     if (event.shiftKey !== drag.fine) {
       // Pressing or releasing Shift carries on from here at the other speed.
-      const moved = travel(event);
-      const offset = Math.sign(moved || 1) * (SCRUB_DEAD_ZONE + 1);
+      const offset = Math.sign(dx || 1) * (SCRUB_DEAD_ZONE + 1);
       drag.start = current;
-      if (drag.axis === "y") drag.y = event.clientY + offset;
-      else drag.x = event.clientX - offset;
+      drag.x = event.clientX - offset;
       drag.fine = event.shiftKey;
     }
-    commit(scrubbedValue(drag.start, travel(event), event.shiftKey, opts));
+    commit(scrubbedValue(drag.start, event.clientX - drag.x, event.shiftKey, opts));
   });
   const endDrag = (event) => {
     if (!drag) return;

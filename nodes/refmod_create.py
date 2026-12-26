@@ -53,7 +53,7 @@ VISUAL_SUFFIX = "_visual"
 AUDIO_SUFFIX = "_audio"
 
 
-def _resize_ref(image, short_edge: int, canvas=None):
+def _resize_ref(image, short_edge: int, canvas=None, crop_to_canvas=True):
     """Aspect-preserving downscale (never upscale) to ``short_edge`` px; dims to /32."""
     h, w = image.shape[1], image.shape[2]
     if h <= 0 or w <= 0:
@@ -66,12 +66,14 @@ def _resize_ref(image, short_edge: int, canvas=None):
     crop = "disabled"
     if canvas is not None:
         tw, th = canvas
-        crop = "center"
+        crop = "center" if crop_to_canvas else "disabled"
     if tw <= 0 or th <= 0:
         raise ValueError(
             f"_resize_ref: computed a zero-size resize target ({tw}x{th}) "
             f"for a {h}x{w} source (short_edge={short_edge}, canvas={canvas}). "
             f"This should be impossible — please report this shape.")
+    if (w, h) == (tw, th):
+        return image[..., :3]
     samples = image[..., :3].movedim(-1, 1)
     samples = comfy.utils.common_upscale(samples, tw, th, "lanczos", crop)
     if samples.shape[2] <= 0 or samples.shape[3] <= 0:
@@ -84,7 +86,7 @@ def _resize_ref(image, short_edge: int, canvas=None):
     return samples.movedim(1, -1)
 
 
-def _ensure_min_size(image, floor: int = 320):
+def _ensure_min_size(image, floor: int = 320, max_long_edge: int = 0):
     """Upscale (never downscale) so both spatial dims are >= ``floor`` px."""
     h, w = image.shape[1], image.shape[2]
     if h >= floor and w >= floor:
@@ -92,6 +94,8 @@ def _ensure_min_size(image, floor: int = 320):
     scale = floor / min(h, w)
     tw = max(floor, round(w * scale / 32) * 32)
     th = max(floor, round(h * scale / 32) * 32)
+    if max_long_edge and max(tw, th) > max_long_edge:
+        raise ValueError("Raise Max long edge to keep the 320px minimum short edge for this aspect ratio.")
     samples = image[..., :3].movedim(-1, 1)
     samples = comfy.utils.common_upscale(samples, tw, th, "lanczos", "disabled")
     return samples.movedim(1, -1)
@@ -114,6 +118,8 @@ def _normalize_mask_batch(mask, label: str = "mask") -> torch.Tensor:
 
 def _resize_mask(mask: torch.Tensor, target_h: int, target_w: int, crop="disabled") -> torch.Tensor:
     """Resize a ``[T, H, W]`` mask to ``target_h x target_w`` (bilinear)."""
+    if mask.shape[-2:] == (target_h, target_w):
+        return mask.clamp(0.0, 1.0)
     samples = mask.unsqueeze(1)
     samples = comfy.utils.common_upscale(samples, target_w, target_h, "bilinear", crop)
     return samples.squeeze(1).clamp(0.0, 1.0)
@@ -395,10 +401,10 @@ def _apply_extraction_preset(mode, ref_resolution, pool_h, pool_w, identity,
                              merge, motion_only, concept_type,
                              audio_concept_type, extraction_preset, log_prefix):
     preset_replaced = ""
-    if extraction_preset == "identity_encode":
+    if extraction_preset in ("identity_encode", "identity_plus"):
         concept_type, audio_concept_type = "identity", "voice"
-        mode, ref_resolution, identity, merge, motion_only = "encode", 1024, 0, False, False
-        preset_replaced = "concept_type=identity, audio_concept_type=voice, mode=Full Reference, ref_resolution=1024, Refinement Steps=0, merge=False, motion_only=False"
+        mode, identity, merge, motion_only = "encode", 0, False, False
+        preset_replaced = "concept_type=identity, audio_concept_type=voice, mode=Full Reference, Refinement Steps=0, merge=False, motion_only=False"
     elif extraction_preset == "style_experimental":
         concept_type, audio_concept_type = "style", "voice"
         mode, pool_h, pool_w, identity, merge, motion_only = "training", 8, 8, 150, False, False
@@ -614,6 +620,210 @@ def _check_total_token_budget(rows: List[Tuple[H3RefMod, float]], max_total_toke
     return total
 
 
+def _visual_groups(images, packing, resolution, mode, multiplier, max_tokens, policy, max_long_edge=0, *,
+                   min_short_edge=320, adaptive=False, remaining_tokens=None):
+    """Plan uncropped canvases in 32px patches, sharing one folder budget."""
+    if packing == "legacy":
+        return [(images, None)]
+    baseline_limit = min(1024, resolution) if adaptive else resolution
+    plan = []
+    for path in images:
+        w, h = _image_size(path)
+        short = max(320, min(baseline_limit, max(min_short_edge, min(w, h))))
+        scale = short / min(w, h) / 32
+        if max_long_edge:
+            scale = min(scale, max_long_edge / max(w, h) / 32)
+        # Only grow into real source detail.
+        ceiling = min(1.0, resolution / min(w, h)) / 32
+        if max_long_edge:
+            ceiling = min(ceiling, max_long_edge / max(w, h) / 32)
+        plan.append(([path], w, h, scale, max(scale, ceiling)))
+
+    def canvases(factor):
+        result = []
+        for paths, w, h, baseline, ceiling in plan:
+            scale = min(baseline * factor, ceiling)
+            result.append((paths, (max(1, round(w * scale)) * 32,
+                                   max(1, round(h * scale)) * 32)))
+        return result
+
+    def cost(groups):
+        return sum(len(paths) * multiplier * (w // 32) * (h // 32)
+                   for paths, (w, h) in groups)
+
+    def fit(low, high, budget):
+        # Patch rounding makes the token cost a monotone step function.
+        for _ in range(24):
+            mid = (low + high) / 2
+            if cost(canvases(mid)) <= budget:
+                low = mid
+            else:
+                high = mid
+        return canvases(low)
+
+    result = canvases(1)
+    if mode == "encode" and max_long_edge and any(min(size) < 320 for _, size in result):
+        raise ValueError("Raise Max long edge to keep the 320px minimum short edge for this aspect ratio.")
+    if mode == "encode" and max_tokens and cost(result) > max_tokens:
+        if policy == "error":
+            raise ValueError(f"Visual references need {cost(result)} tokens, max_tokens={max_tokens}.")
+        # Reduce all canvases together so no ratio or picture disappears.
+        result = fit(0, 1, max_tokens)
+        if any(min(size) < 320 for _, size in result):
+            raise ValueError("Increase max_tokens or use fewer pictures to keep a 320px short edge.")
+        print(f"[CreateH3RefMod] resized references to fit {max_tokens} visual tokens")
+    elif adaptive and mode == "encode" and plan:
+        budget = max_tokens or math.inf
+        if remaining_tokens is not None:
+            budget = min(budget, remaining_tokens)
+        if cost(result) < budget:
+            upper = max(ceiling / baseline for _, _, _, baseline, ceiling in plan)
+            largest = canvases(upper)
+            result = largest if cost(largest) <= budget else fit(1, upper, budget)
+    return result
+
+
+def _encode_visual_group(images, canvas, legacy, vae, visual_name, mode, concept_type,
+                         description, ref_resolution, pool_h, pool_w, identity, merge,
+                         multiplier, background_retention, max_tokens, budget_policy, audio_name, max_long_edge):
+    name = visual_name
+    include_audio = bool(audio_name)
+    # ── load visual refs as tensors ──────────────────────────────────
+    sources = []
+    for p in images:
+        max_edge = max(canvas) if canvas and mode == "encode" else ref_resolution * 2
+        if max_long_edge:
+            max_edge = min(max_edge, max_long_edge)
+        image, mask = _load_image_and_alpha_mask_file(p, max_edge=max_edge)
+        sources.append((image, mask))
+    if merge and mode != "training":
+        print("[H3RefModCreateFromFolder] warning: 'merge' only applies to "
+              "training mode — stacking the refs as usual for mode='encode'.")
+
+    # shared spatial canvas (encode mode) / pool grid (training mode)
+    if legacy and mode == "encode" and len(sources) > 1:
+        h, w = sources[0][0].shape[1], sources[0][0].shape[2]
+        scale = min(1.0, ref_resolution / min(h, w))
+        canvas = (max(32, round(w * scale / 32) * 32),
+                  max(32, round(h * scale / 32) * 32))
+    pool_grid = None
+    if mode == "training" and sources:
+        h0, w0 = sources[0][0].shape[1], sources[0][0].shape[2]
+        pool_grid = aspect_grid(pool_h, pool_w, h0 / w0)
+        if pool_grid != (pool_h, pool_w):
+            print(f"[H3RefModCreateFromFolder] pooled grid {pool_h}x{pool_w} -> "
+                  f"{pool_grid[0]}x{pool_grid[1]} to match source aspect "
+                  f"{w0}x{h0} (avoids squishing the subject wide)")
+    gh, gw = pool_grid if pool_grid is not None else (pool_h, pool_w)
+
+    # ── encode each source ───────────────────────────────────────────
+    frames = []
+    source_shapes = []
+    n_img = 0
+    n_refs = len(sources)
+    mask_applied = False
+    merge_refs = [] if (merge and mode == "training" and n_refs > 1) else None
+    pbar = comfy.utils.ProgressBar(n_refs)
+    for idx, (src, source_mask) in enumerate(sources):
+        label = f"ref {idx + 1}/{n_refs} (image)"
+        src = src[:1]
+        if mode == "encode":
+            src = _resize_ref(src, ref_resolution, canvas, crop_to_canvas=legacy)
+        else:
+            src = _resize_ref(src, ref_resolution, None)
+        if legacy or mode != "encode":
+            src = _ensure_min_size(src, max_long_edge=max_long_edge)
+        mask_px = None
+        if source_mask is not None:
+            mask_px = _resize_mask(source_mask, src.shape[1], src.shape[2])
+        with torch.no_grad():
+            z = vae.encode(src)
+        if z.dim() != 5 or tuple(z.shape[:3]) != (1, 24, 1):
+            raise ValueError(f"Expected a MiniMax H3 VAE latent [1,24,1,H,W], "
+                             f"got {tuple(z.shape)}. The connected VAE is not the H3 VAE.")
+        source_shapes.append(f"{z.shape[2]}x{z.shape[3]}x{z.shape[4]}")
+        if mask_px is not None:
+            z = _mask_latent(z, mask_px, background_retention, seed_key=f"{name}:{idx}")
+            mask_applied = True
+            print(f"[H3RefModCreateFromFolder] {label}: applied embedded alpha mask "
+                  f"(background_retention={background_retention})")
+        if mode == "encode":
+            pooled = z.to(torch.float16)
+        else:
+            pooled = pool_latent(z, 1, gh, gw).to(torch.float16)
+            if merge_refs is not None:
+                merge_refs.append((pooled.cpu(), z.float().cpu()))
+            elif identity > 0:
+                pooled = optimize_latent(pooled, z.float(), steps=int(identity),
+                                         progress_every=100)
+        if merge_refs is None:
+            frames.append(pooled)
+        n_img += 1
+        print(f"[H3RefModCreateFromFolder] {label}: encoded {tuple(pooled.shape)}")
+        pbar.update_absolute(idx + 1)
+
+    merged_n = 0
+    latent = None
+    if merge_refs is not None:
+        common_t = max(p.shape[2] for p, _ in merge_refs)
+        init = torch.stack([pool_latent(p, common_t, gh, gw) for p, _ in merge_refs]).mean(0)
+        print(f"[H3RefModCreateFromFolder] merging {len(merge_refs)} references into one shared {common_t}x{gh}x{gw} latent"
+              + (f", {int(identity)} joint gradient steps" if identity > 0 else " (pure pooling mean — identity=0)"))
+        if identity > 0:
+            init = optimize_latent_multi(init, [f for _, f in merge_refs], steps=int(identity), progress_every=100)
+            print("[H3RefModCreateFromFolder] merge refinement done")
+        latent = init.to(torch.float16)
+        merged_n = len(merge_refs)
+    elif frames:
+        latent = torch.cat(frames, dim=2)
+    if latent is not None and multiplier > 1:
+        latent = latent.repeat(1, 1, multiplier, 1, 1)
+    if latent is not None and max_tokens > 0 and budget_policy == "error":
+        tokens = _latent_token_count(latent)
+        if tokens > max_tokens:
+            raise ValueError(
+                f"H3RefModCreateFromFolder: extracted {tokens} visual tokens, which exceeds "
+                f"max_tokens={max_tokens}. Increase the budget, reduce frames/resolution, "
+                "or switch budget_policy to 'truncate'."
+            )
+    if latent is not None and max_tokens > 0:
+        latent = fit_token_budget(latent, max_tokens, name)
+    if latent is None:
+        raise ValueError("Empty visual group.")
+    total_t = latent.shape[2]
+    kind = "video" if total_t > 1 else "image"
+    px_w, px_h = latent.shape[4] * 16, latent.shape[3] * 16
+    if merged_n:
+        source = f"merge {merged_n} refs"
+    elif len(frames) > 1:
+        source = "stack"
+    else:
+        source = "image"
+    visual_mod = H3RefMod(
+        name=visual_name,
+        kind=kind,
+        latent=latent,
+        latent_h=latent.shape[3],
+        latent_w=latent.shape[4],
+        latent_t=total_t,
+        mode=mode,
+        source=source,
+        source_shape=" +".join(source_shapes),
+        pool=(f"full-res {px_w}x{px_h}px (short-edge cap {ref_resolution}px)"
+              if mode == "encode" else f"{total_t}x{gh}x{gw}"),
+        optimize_steps=int(identity) if mode == "training" else 0,
+        tags=[f"{n_img} img"]
+               + ([f"merged {merged_n} refs"] if merged_n else [])
+               + ([f"masked (bg_retention={background_retention})"] if mask_applied else [])
+               + ([f"x{multiplier} repeat"] if multiplier > 1 else [])
+               + ([f"paired {audio_name}"] if include_audio else []),
+        description=description,
+        concept_type=concept_type,
+        audio_concept_type="",
+    )
+    return visual_mod
+
+
 def _create_mod_from_folder(
     folder: str,
     name: str,
@@ -644,6 +854,8 @@ def _create_mod_from_folder(
     motion_only: bool = False,
     extraction_preset: str = "manual",
     include_images: bool = False,
+    packing: str = "legacy",
+    max_long_edge: int = 0,
 ) -> List[Tuple[H3RefMod, float]]:
     """Create refs from one folder and optionally save them as split files or one bundle."""
     if budget_policy not in ("truncate", "error"):
@@ -670,6 +882,22 @@ def _create_mod_from_folder(
     description = (entered_description or description) or _auto_folder_description(folder, concept_type)
 
     images, audios = _scan_folder(folder)
+    if max_long_edge:
+        max_long_edge = (max_long_edge // 32) * 32
+        if max_long_edge < 320:
+            raise ValueError("Max long edge must be 0 (off) or at least 320 pixels.")
+    if packing not in ("legacy", "image"):
+        raise ValueError("Unknown reference packing mode.")
+    image_vae = False
+    if packing == "image":
+        from comfy.ldm.minimax import vae as minimax_vae
+        image_vae = isinstance(getattr(vae, "first_stage_model", None),
+                               getattr(minimax_vae, "H3ImageVAE", ()))
+    if image_vae:
+        if not images:
+            raise ValueError("H3 Image requires at least one picture.")
+        if mode != "encode" or multiplier != 1:
+            raise ValueError("Use Full Reference and multiplier 1 for H3 Image.")
     has_visual = bool(images)
     has_audio_files = bool(audios)
     if not has_visual and not has_audio_files:
@@ -739,114 +967,6 @@ def _create_mod_from_folder(
             f"H3RefModCreateFromFolder: '{folder}' did not produce any usable visual or audio references."
         )
 
-    # ── load visual refs as tensors ──────────────────────────────────
-    sources = []
-    for p in images:
-        image, mask = _load_image_and_alpha_mask_file(p, max_edge=ref_resolution * 2)
-        sources.append((image, mask))
-    if merge and mode != "training":
-        print("[H3RefModCreateFromFolder] warning: 'merge' only applies to "
-              "training mode — stacking the refs as usual for mode='encode'.")
-
-    # shared spatial canvas (encode mode) / pool grid (training mode)
-    canvas = None
-    if mode == "encode" and len(sources) > 1:
-        h, w = sources[0][0].shape[1], sources[0][0].shape[2]
-        scale = min(1.0, ref_resolution / min(h, w))
-        canvas = (max(32, round(w * scale / 32) * 32),
-                  max(32, round(h * scale / 32) * 32))
-    pool_grid = None
-    if mode == "training" and sources:
-        h0, w0 = sources[0][0].shape[1], sources[0][0].shape[2]
-        pool_grid = aspect_grid(pool_h, pool_w, h0 / w0)
-        if pool_grid != (pool_h, pool_w):
-            print(f"[H3RefModCreateFromFolder] pooled grid {pool_h}x{pool_w} -> "
-                  f"{pool_grid[0]}x{pool_grid[1]} to match source aspect "
-                  f"{w0}x{h0} (avoids squishing the subject wide)")
-    gh, gw = pool_grid if pool_grid is not None else (pool_h, pool_w)
-
-    # ── encode each source ───────────────────────────────────────────
-    frames = []
-    source_shapes = []
-    n_img = 0
-    n_refs = len(sources)
-    mask_applied = False
-    merge_refs = [] if (merge and mode == "training" and n_refs > 1) else None
-    pbar = comfy.utils.ProgressBar(n_refs)
-    for idx, (src, source_mask) in enumerate(sources):
-        label = f"ref {idx + 1}/{n_refs} (image)"
-        src = src[:1]
-        if mode == "encode":
-            src = _resize_ref(src, ref_resolution, canvas)
-        else:
-            src = _resize_ref(src, ref_resolution, None)
-        src = _ensure_min_size(src)
-        mask_px = None
-        if source_mask is not None:
-            mask_px = _resize_mask(source_mask, src.shape[1], src.shape[2])
-        with torch.no_grad():
-            z = vae.encode(src)
-        if z.dim() != 5 or z.shape[1] != 24:
-            raise ValueError(f"Expected a MiniMax H3 video VAE latent [1,24,T,H,W], "
-                             f"got {tuple(z.shape)}. The connected VAE is not the H3 VAE.")
-        source_shapes.append(f"{z.shape[2]}x{z.shape[3]}x{z.shape[4]}")
-        if mask_px is not None:
-            z = _mask_latent(z, mask_px, background_retention, seed_key=f"{name}:{idx}")
-            mask_applied = True
-            print(f"[H3RefModCreateFromFolder] {label}: applied embedded alpha mask "
-                  f"(background_retention={background_retention})")
-        if mode == "encode":
-            pooled = z.to(torch.float16)
-        else:
-            pooled = pool_latent(z, 1, gh, gw).to(torch.float16)
-            if merge_refs is not None:
-                merge_refs.append((pooled.cpu(), z.float().cpu()))
-            elif identity > 0:
-                pooled = optimize_latent(pooled, z.float(), steps=int(identity),
-                                         progress_every=100)
-        if merge_refs is None:
-            frames.append(pooled)
-        n_img += 1
-        print(f"[H3RefModCreateFromFolder] {label}: encoded {tuple(pooled.shape)}")
-        pbar.update_absolute(idx + 1)
-
-    merged_n = 0
-    latent = None
-    if merge_refs is not None:
-        common_t = max(p.shape[2] for p, _ in merge_refs)
-        init = torch.stack([pool_latent(p, common_t, gh, gw) for p, _ in merge_refs]).mean(0)
-        print(f"[H3RefModCreateFromFolder] merging {len(merge_refs)} references into one shared {common_t}x{gh}x{gw} latent"
-              + (f", {int(identity)} joint gradient steps" if identity > 0 else " (pure pooling mean — identity=0)"))
-        if identity > 0:
-            init = optimize_latent_multi(init, [f for _, f in merge_refs], steps=int(identity), progress_every=100)
-            print("[H3RefModCreateFromFolder] merge refinement done")
-        latent = init.to(torch.float16)
-        merged_n = len(merge_refs)
-    elif frames:
-        latent = torch.cat(frames, dim=2)
-    if latent is not None and multiplier > 1:
-        latent = latent.repeat(1, 1, multiplier, 1, 1)
-    if latent is not None and max_tokens > 0 and budget_policy == "error":
-        tokens = _latent_token_count(latent)
-        if tokens > max_tokens:
-            raise ValueError(
-                f"H3RefModCreateFromFolder: extracted {tokens} visual tokens, which exceeds "
-                f"max_tokens={max_tokens}. Increase the budget, reduce frames/resolution, "
-                "or switch budget_policy to 'truncate'."
-            )
-    if latent is not None and max_tokens > 0:
-        latent = fit_token_budget(latent, max_tokens, name)
-    if latent is not None:
-        total_t = latent.shape[2]
-        kind = "video" if total_t > 1 else "image"
-        px_w, px_h = latent.shape[4] * 16, latent.shape[3] * 16
-        if merged_n:
-            source = f"merge {merged_n} refs"
-        elif len(frames) > 1:
-            source = "stack"
-        else:
-            source = "image"
-
     out_dir = _resolve_output_dir(subfolder)
     requested_base = _base_refmod_name(name)
     bundle_name = resolved_base = requested_base
@@ -875,31 +995,24 @@ def _create_mod_from_folder(
         audio_path_no_ext = os.path.join(out_dir, audio_name)
 
     rows: List[Tuple[H3RefMod, float]] = []
-    visual_mod = None
-    if latent is not None:
-        visual_mod = H3RefMod(
-            name=visual_name,
-            kind=kind,
-            latent=latent,
-            latent_h=latent.shape[3],
-            latent_w=latent.shape[4],
-            latent_t=total_t,
-            mode=mode,
-            source=source,
-            source_shape=" +".join(source_shapes),
-            pool=(f"full-res {px_w}x{px_h}px (short-edge cap {ref_resolution}px)"
-                  if mode == "encode" else f"{total_t}x{gh}x{gw}"),
-            optimize_steps=int(identity) if mode == "training" else 0,
-                 tags=[f"{n_img} img"]
-                   + ([f"merged {merged_n} refs"] if merged_n else [])
-                   + ([f"masked (bg_retention={background_retention})"] if mask_applied else [])
-                   + ([f"x{multiplier} repeat"] if multiplier > 1 else [])
-                   + ([f"paired {audio_name}"] if include_audio else []),
-            description=description,
-            concept_type=concept_type,
-            audio_concept_type="",
-        )
-        rows.append((visual_mod, 1.0))
+    visual_mods = []
+    if images:
+        groups = _visual_groups(
+            images, packing, ref_resolution, mode, multiplier, max_tokens, budget_policy,
+            max_long_edge, min_short_edge=1024 if image_vae else 320,
+            adaptive=extraction_preset in ("identity_encode", "identity_plus"),
+            remaining_tokens=max_total_tokens - 2 * ref_audio_t if max_total_tokens else None)
+        for index, (paths, canvas) in enumerate(groups):
+            member_name = visual_name if len(groups) == 1 else f"{visual_name}_{index + 1}"
+            mod = _encode_visual_group(
+                paths, canvas, packing == "legacy", vae, member_name, mode, concept_type,
+                description, ref_resolution, pool_h, pool_w, identity, merge,
+                multiplier, background_retention, max_tokens, budget_policy,
+                audio_name if include_audio else None, max_long_edge)
+            visual_mods.append(mod)
+            rows.append((mod, 1.0))
+        if packing != "legacy" and max_tokens and sum(m.token_count for m in visual_mods) > max_tokens:
+            raise ValueError("Combined visual references exceed max_tokens. Reduce the pool grid or raise the budget.")
     if include_audio:
         audio_mod = _make_audio_refmod(
             audio_name, audio_latent, audio_concept_type, description,
@@ -907,9 +1020,10 @@ def _create_mod_from_folder(
         )
         rows.append((audio_mod, 1.0))
     total_tokens = _check_total_token_budget(rows, max_total_tokens)
-    if include_images and visual_mod is not None:
-        encoder_frames, encoder_times, _source = _encoder_frames(visual_mod, vae, 24.0)
-        pack_encoder_images(visual_mod, encoder_frames, encoder_times)
+    if include_images:
+        for visual_mod in visual_mods:
+            encoder_frames, encoder_times, _source = _encoder_frames(visual_mod, vae, 24.0)
+            pack_encoder_images(visual_mod, encoder_frames, encoder_times)
     if save:
         if save_layout == "bundle":
             destination = save_refmod_bundle(bundle_path_no_ext, bundle_name, [mod for mod, _ in rows])
@@ -917,11 +1031,14 @@ def _create_mod_from_folder(
             _MOD_CACHE[bundle_name] = tuple(mod for mod, _ in rows)
             print(f"[CreateH3RefMod] saved bundle '{bundle_name}' with {len(rows)} member(s) -> {destination}")
         else:
-            if visual_mod is not None:
-                visual_path = visual_mod.save(visual_path_no_ext)
+            if visual_mods:
+                if len(visual_mods) == 1:
+                    visual_path = visual_mods[0].save(visual_path_no_ext)
+                else:
+                    visual_path = save_refmod_bundle(visual_path_no_ext, visual_name, visual_mods)
                 _copy_refmod_thumbnail(images, visual_path_no_ext)
-                _MOD_CACHE[visual_mod.name] = (visual_mod,)
-                print(f"[CreateH3RefMod] saved {_summarize(visual_mod)} -> {visual_path}")
+                _MOD_CACHE[visual_name] = tuple(visual_mods)
+                print(f"[CreateH3RefMod] saved {len(visual_mods)} visual member(s) -> {visual_path}")
             if include_audio:
                 audio_mod = rows[-1][0]
                 audio_path = audio_mod.save(audio_path_no_ext)
@@ -934,7 +1051,7 @@ def _create_mod_from_folder(
             with open(os.path.join(folder, "description.txt"), "w", encoding="utf-8") as file:
                 file.write(entered_description)
     else:
-        if visual_mod is not None:
+        for visual_mod in visual_mods:
             print(f"[CreateH3RefMod] {_summarize(visual_mod)} (not saved)")
         if include_audio:
             print(f"[CreateH3RefMod] {_summarize(rows[-1][0])} (not saved)")
@@ -973,7 +1090,7 @@ class H3RefModCreateFromFolder(io.ComfyNode):
                     tooltip="Dataset folder with reference images and optional audio. REQUIRED — "
                             "an absolute path, or a folder name inside ComfyUI's input/ "
                             "directory. The node will NOT run if left empty. "
-                            "Use around six images with the same aspect ratio whenever possible. Video files are ignored."),
+                            "Use Per Image packing for mixed aspect ratios. Video files are ignored."),
                 io.Boolean.Input("use_subfolders", default=False,
                     label_on="subfolders", label_off="single folder",
                     tooltip="When ON, the folder input is treated as a parent directory: "
@@ -989,8 +1106,10 @@ class H3RefModCreateFromFolder(io.ComfyNode):
                 io.String.Input("name", default="name_refMod",
                     tooltip="Saved mod name when 'use folder as name' is OFF. Appears in the "
                         "Load H3 RefMods dropdown after a reload."),
-                io.Combo.Input("extraction_preset", options=["manual", "identity_encode", "style_experimental", "motion_sequence"], default="identity_encode",
-                    tooltip="manual preserves controls. identity_encode: identity + voice, Full Reference, resolution=1024, steps=0. "
+                io.Combo.Input("extraction_preset", options=["manual", "identity_encode", "identity_plus", "style_experimental", "motion_sequence"], default="identity_encode",
+                    tooltip="Identity+ is for RefMods shared between image and video generation. Selecting it sets Max Tokens to 16,384. You can adjust it afterward. "
+                            "Identity and Identity+ use spare tokens for larger sources in Per Image. "
+                            "manual preserves controls. identity_encode: identity + voice, Full Reference, resolution=1024, steps=0. "
                             "style_experimental: style + voice, Compressed Reference, 8x8 pool, 150 steps. "
                             "motion_sequence: pose references from images + voice, Compressed Reference, 16x16 pool; preserves Refinement Steps."),
                 io.Boolean.Input("advanced", default=False,
@@ -1012,13 +1131,13 @@ class H3RefModCreateFromFolder(io.ComfyNode):
                             "refined by 'Refinement Steps' — cheaper, concept/motion only. Legacy "
                             "'encode'/'training' values remain accepted."),
                 io.Vae.Input("vae",
-                    tooltip="The MiniMax H3 video VAE."),
+                    tooltip="Use the H3 video VAE with any packing mode. For the H3 Image VAE, use Per Image with Full Reference and multiplier 1."),
                 io.Vae.Input("audio_vae", optional=True,
                     tooltip="The MiniMax H3 audio VAE — needed to embed audio files found in "
                             "the folder. If not connected, audio is skipped with a note."),
-                io.Int.Input("ref_resolution", default=1024, min=256, max=2048, step=64,
-                    tooltip="Target short edge in px (downscale only). 1024 default; 2048 = "
-                            "official max fidelity, 4x the tokens."),
+                io.Int.Input("ref_resolution", display_name="Max Short Edge", default=1024, min=256, max=2048, step=64,
+                    tooltip="Limit the shorter side before encoding. Identity starts at 1024 px and Identity+ at 2048 px. "
+                            "The token budget and Max Long Edge can reduce it. The minimum encoded short edge is 320 px."),
                 io.Int.Input("pool_h", default=16, min=2, max=64, step=2,
                     tooltip="Compressed Reference mode: pooled latent height. The grid is auto-fit "
                             "to the first source's aspect ratio so a portrait subject isn't squished."),
@@ -1066,10 +1185,16 @@ class H3RefModCreateFromFolder(io.ComfyNode):
                 io.Boolean.Input("save", default=True, label_on="save", label_off="don't save",
                     tooltip="Save the mod to disk so Load H3 RefMods can pick it up later."),
                 io.Combo.Input("save_layout", options=["bundle", "separate_files"], default="bundle",
-                    tooltip="bundle (default) saves one single-file RefMod that can contain visual and audio members together. separate_files keeps the older *_Video and *_Audio files."),
+                    tooltip="bundle (default) saves one single-file RefMod that can contain visual and audio members together. separate_files keeps the paired *_visual and *_audio files."),
                 io.Boolean.Input("include_images", default=False,
                     tooltip="Save reconstructed pictures so RefMods to Video can visually ground prompt labels "
                         "without decoding the latent again. Increases file size."),
+                io.Combo.Input("packing", options=["legacy", "image"], default="legacy",
+                    optional=True, tooltip="Stacked may crop to one canvas. "
+                    "Per Image creates one latent per picture. Audio is optional in all modes."),
+                io.Int.Input("max_long_edge", display_name="Max Long Edge", optional=True, default=0, min=0, max=16384, step=32,
+                    tooltip="Limit the longest side before VAE encoding in all presets. "
+                            "0 disables this limit. Try 1024 or 1536 px. Keep the short edge at least 320 px."),
             ],
             outputs=[
                 io.Custom("H3_REF_MODS").Output("mods",
@@ -1090,7 +1215,7 @@ class H3RefModCreateFromFolder(io.ComfyNode):
             audio_budget_policy="error", max_total_tokens=0,
             description="", subfolder="", budget_policy="truncate",
             save=True, save_layout="bundle", advanced=False, use_subfolders=False, save_dir="",
-            include_images=False) -> io.NodeOutput:
+            include_images=False, packing="legacy", max_long_edge=0) -> io.NodeOutput:
         del advanced
         del save_dir
         raw_folder = (folder or "").strip().strip('"')
@@ -1130,7 +1255,7 @@ class H3RefModCreateFromFolder(io.ComfyNode):
                     audio_budget_policy, max_total_tokens,
                     "", subfolder,
                     save, save_layout, budget_policy, merge, motion_only, extraction_preset,
-                    include_images=include_images,
+                    include_images=include_images, packing=packing, max_long_edge=max_long_edge,
                 )
                 mods.extend(created)
             return io.NodeOutput(mods)
@@ -1143,7 +1268,7 @@ class H3RefModCreateFromFolder(io.ComfyNode):
             audio_max_seconds, audio_max_tokens,
             audio_budget_policy, max_total_tokens, description, subfolder,
             save, save_layout, budget_policy, merge, motion_only, extraction_preset,
-            include_images=include_images,
+            include_images=include_images, packing=packing, max_long_edge=max_long_edge,
         )
         return io.NodeOutput(rows)
 

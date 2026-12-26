@@ -17,11 +17,13 @@ const NODE_NAME = "H3RefModCreateFromFolder";
 const MIN_WIDTH = 320;
 
 const GUIDE = [
-    "Images in each dataset folder should all have the same aspect ratio.",
+    ["Packing", "Stacked uses one canvas and may crop. Per Image creates one latent per picture."],
     "Keep the image count low: six to ten well-chosen images can suffice. Add audio if wanted; videos are ignored.",
     ["Folder", "browse for a folder, or enter an absolute path or a folder inside ComfyUI's input/."],
     ["Subfolders", "one RefMod per immediate subfolder, each named after it."],
-    "Connect the H3 video VAE; the audio VAE is optional.",
+    "For the H3 Image VAE, use Per Image with Full Reference and repeat 1. Connect an audio VAE to include audio with any packing mode.",
+    ["Max Short Edge", "limits the shorter side. Identity starts at 1024 px and Identity+ at 2048 px."],
+    ["Max Long Edge", "limits VAE input size for every preset. Use 0 for off or try 1024 px."],
     ["Pictures", "stores grounding pictures in the RefMod (bigger file)."],
     "Saves to models/refmods/ when Save is on, or use it straight away from the mods output.",
 ];
@@ -31,6 +33,8 @@ const COMMON_PRESET_FIELDS = [
     "audio_concept_type",
     "mode",
     "ref_resolution",
+    "max_long_edge",
+    "background_retention",
     "pool_h",
     "pool_w",
     "max_tokens",
@@ -88,7 +92,6 @@ const PRESETS = {
             "concept_type",
             "audio_concept_type",
             "mode",
-            "ref_resolution",
             "identity",
             "merge",
         ],
@@ -154,7 +157,20 @@ const PRESETS = {
 };
 
 
-const PRESET_LABELS = { manual: "Manual", identity_encode: "Identity", style_experimental: "Style", motion_sequence: "Motion" };
+PRESETS.identity_plus = {
+    ...PRESETS.identity_encode,
+    values: { ...PRESETS.identity_encode.values, packing: "image", ref_resolution: 2048, max_tokens: 16384 },
+};
+
+const PRESET_HELP = [
+    ["Manual", "Choose the encoding mode, resolution limits, compression and token budgets."],
+    ["Identity", "Full references for faces and characters. Starts at a 1024 px short-edge limit and 8,192 visual tokens."],
+    ["Identity+", "For one RefMod shared between image and video generation. Starts with Per Image, a 2048 px short-edge limit and 16,384 visual tokens."],
+    ["Style", "Compressed references for colours and artistic style. Uses an 8×8 pool target and 150 refinement steps."],
+    ["Motion", "Compressed pose references from still pictures. Uses a 16×16 pool target. Video files are ignored."],
+    "With Per Image, both Identity presets use spare tokens for extra detail up to Max Short Edge.",
+];
+const PRESET_LABELS = { manual: "Manual", identity_encode: "Identity", identity_plus: "Identity+", style_experimental: "Style", motion_sequence: "Motion" };
 
 // A preset-managed setting shows in Manual, or when the preset does not set
 // it: in simple view the preset hides all of COMMON_PRESET_FIELDS, in
@@ -165,6 +181,12 @@ function settingShown(values, name) {
     return !(values.advanced ? preset.fields : preset.compactFields).includes(name);
 }
 const managed = (name) => (values) => settingShown(values, name);
+
+const compressedOnly = (name) => (values) => {
+    const preset = PRESETS[values.extraction_preset];
+    const mode = !preset || preset === PRESETS.manual ? values.mode : preset.values.mode;
+    return ["Compressed Reference", "training", "pooled"].includes(mode) && settingShown(values, name);
+};
 
 function applyPreset(node) {
     const preset = PRESETS[findWidget(node, "extraction_preset")?.value] ?? PRESETS.manual;
@@ -197,18 +219,20 @@ const ROWS = [
     { widget: "use_folder_as_name", label: "Folder name", when: single },
     { widget: "name", label: "Name", kind: "text", when: (values) => single(values) && !values.use_folder_as_name },
     { section: "Extraction" },
-    { widget: "extraction_preset", label: "Preset", kind: "segment", labels: PRESET_LABELS },
+    { widget: "packing", label: "Packing", kind: "segment", labels: { legacy: "Stacked", image: "Per Image" } },
+    { widget: "extraction_preset", label: "Preset", kind: "select", labels: PRESET_LABELS, info: PRESET_HELP },
     { widget: "advanced", label: "Advanced", when: (values) => values.extraction_preset !== "manual" },
     { widget: "concept_type", label: "Concept", kind: "select", when: managed("concept_type") },
     { widget: "audio_concept_type", label: "Audio concept", kind: "select", when: managed("audio_concept_type") },
     { widget: "mode", label: "Mode", kind: "segment", labels: { "Full Reference": "Full", "Compressed Reference": "Compressed" }, when: managed("mode") },
-    { widget: "ref_resolution", label: "Resolution", suffix: "px", when: managed("ref_resolution") },
-    { pair: ["pool_h", "pool_w"], label: "Pool", prefixes: ["H", "W"], when: managed("pool_h") },
+    { widget: "ref_resolution", label: "Max Short Edge", suffix: "px", when: managed("ref_resolution") },
+    { widget: "max_long_edge", label: "Max Long Edge", suffix: "px", when: managed("max_long_edge") },
+    { pair: ["pool_h", "pool_w"], label: "Pool", prefixes: ["H", "W"], when: compressedOnly("pool_h") },
     { widget: "max_tokens", label: "Max tokens", when: managed("max_tokens") },
-    { widget: "identity", label: "Refinement", when: managed("identity") },
-    { widget: "merge", label: "Merge", offText: "stack", onText: "merge", when: managed("merge") },
+    { widget: "identity", label: "Refinement", when: compressedOnly("identity") },
+    { widget: "merge", label: "Merge", offText: "stack", onText: "merge", when: compressedOnly("merge") },
     { widget: "multiplier", label: "Multiplier", when: managed("multiplier") },
-    { widget: "background_retention", label: "Background" },
+    { widget: "background_retention", label: "Background", when: managed("background_retention") },
     { widget: "audio_max_seconds", label: "Audio length", suffix: "s", when: managed("audio_max_seconds") },
     { widget: "audio_max_tokens", label: "Audio tokens", when: managed("audio_max_tokens") },
     { widget: "audio_budget_policy", label: "Audio over", kind: "segment", when: managed("audio_budget_policy") },

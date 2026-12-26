@@ -10,6 +10,10 @@ from typing import Dict, List, Optional
 
 from comfy_api.latest import io
 
+from ..py.image_conditioning import install_image_audio_filter
+
+install_image_audio_filter()
+
 # reference retention presets (master strength multiplier on Apply)
 RETENTION = {
     "fully_preserved": 1.0,
@@ -99,7 +103,7 @@ def _ref_blocks(mods, retention, curve=None, seed=-1,
         eff = min(1.0, max(0.0, strength * factor))
         block = _build_ref_block(mod, eff, curve=curve, use_video=use_video, use_audio=use_audio)
         if block is not None:
-            blocks.append(block)
+            blocks.append(dict(block, refmod=True))
             debug_rows.append(f"{mod.name}@{eff:.2f}")
         else:
             debug_rows.append(f"{mod.name}@{eff:.2f} (skipped)")
@@ -128,14 +132,14 @@ class H3RefModApplySimple(io.ComfyNode):
             inputs=[
                 io.MatchType.Input("conditioning", template=template,
                     tooltip="MINIMAX_H3_COND (ComfyUI-MiniMaxH3 pack) or CONDITIONING "
-                            "(core MiniMaxH3ReferenceToVideo)."),
+                            "(core H3 Image or Reference to Video)."),
                 io.Custom("H3_REF_MODS").Input("mods",
                     optional=True,
                     tooltip="Bundle of RefMods to inject. Leave unconnected to bypass unchanged."),
                 io.Boolean.Input("use_video", default=True,
-                    tooltip="Apply the visual latent from each RefMod. Turn this off to use only embedded audio."),
+                    tooltip="Apply all image and video blocks, including mixed aspect ratios. Turn this off to use only embedded audio."),
                 io.Boolean.Input("use_audio", default=True,
-                    tooltip="Apply the embedded audio latent from each RefMod when present. Turn this off for visual-only application."),
+                    tooltip="Apply the embedded audio latent from each RefMod when present. H3 Image automatically skips RefMod audio. Turn this off for visual-only video generation."),
                 io.Float.Input("strength", default=1.0, min=0.0, max=1.0, step=0.01,
                     tooltip="Master reference strength. For identity work this is the main "
                             "dial: higher = tighter identity lock, lower = more freedom but "
@@ -148,7 +152,7 @@ class H3RefModApplySimple(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, conditioning, mods, use_video=True, use_audio=True, strength=1.0):
+    def execute(cls, conditioning, mods=None, use_video=True, use_audio=True, strength=1.0):
         if mods is None:
             print("[H3RefModApplySimple] no mods connected — bypassing conditioning unchanged")
             return io.NodeOutput(conditioning)

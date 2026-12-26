@@ -2,11 +2,12 @@
 
 Companion add-on for [ComfyUI-MiniMaxH3Mod](https://github.com/Luisacaotica/ComfyUI-MiniMaxH3Mod)
 
-This add-on is meant to work alongside **MiniMaxH3Mod**. It provides a small, focused subset of RefMod features: a Visual Picker, a simple loader, an apply axis, a batch Create From Folder node, and grounded RefMods-to-Video generation with an optional reference collector. It keeps compatibility with both the original RefMod format and the newer bundle format.
+The new **[Identity+ preset](#identity-presets)** in **Create H3 RefMod From Folder** can preserve more detail in a single RefMod compatible with both **MiniMax H3 Image** and **MiniMax H3 Video**. Use **Apply H3 RefMod Simple** the same way in either workflow. H3 Image automatically skips RefMod audio conditioning.
+
+This add-on can work alongside **MiniMaxH3Mod**. It provides a small, focused subset of RefMod features: a Visual Picker, a simple loader, an apply axis, a batch Create From Folder node, and grounded RefMods-to-Video generation with an optional reference collector. It keeps compatibility with both the original RefMod format and the newer bundle format.
 
 If you want the fuller MiniMax H3 RefMod toolset and more creation/apply options, the recommended install is [ComfyUI-MiniMaxH3Mod](https://github.com/Luisacaotica/ComfyUI-MiniMaxH3Mod).
 
-Please note, the `Create from Input` node was removed from this add-on. The same functionality is available in the official MiniMaxH3Mod add-on, using the `Create H3 RefMod Master` node.
 
 ## Appearance
 
@@ -18,9 +19,17 @@ In settings, **FBnodes > Appearance > Node appearance** offers Midnight Harbor (
 
 For a quick guide to the nodes, see [docs/README.md](docs/README.md).
 
-## Reference images
+## Identity presets
 
-`Create H3 RefMod From Folder` uses reference images and optional audio; video files in the folder are ignored. Around **six to ten well-chosen reference images** are usually sufficient, though there is no image limit. Keep their aspect ratios consistent within each dataset folder.
+**Identity+** doubles the visual token budget and selects **Per Image** packing. Each picture keeps its own framing, even when aspect ratios differ. **Stacked**, the default, uses a shared canvas and may crop pictures.
+
+| Preset | Packing on selection | Max Short Edge | Max Tokens |
+| --- | --- | ---: | ---: |
+| Identity | Keeps current choice | 1024 px | 8,192 |
+| Identity+ | Per Image | 2048 px | 16,384 |
+
+With **Per Image**, both presets use spare tokens to retain detail up to **Max Short Edge**. Adjust the limits under **Advanced**.
+**Identity+** is ideal for creating Refmods that work with both **MiniMax H3 Image** and **MiniMax H3 Video**
 
 ## Preview image naming
 
