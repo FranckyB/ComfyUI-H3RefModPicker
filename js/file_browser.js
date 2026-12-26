@@ -25,6 +25,7 @@
  *     canDelete                        false: no "Delete file…" (a file that is more than
  *                                      one file on disk)
  *     thumbnailWidths                 optional minimum card widths in pixels by view
+ *     formatFileName                 optional file label formatter for cards and rows
  *     thumbnailRatio                  optional CSS aspect ratio for grid and tile previews
  *     showUpTile                       show a Back tile in thumbnail views
  *     onSelectNone                     show a (none) entry that invokes this callback
@@ -713,6 +714,10 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
     }
 
     // ---- building the items
+    function itemLabel({ kind, entry }) {
+        return kind === "file" && options.formatFileName ? options.formatFileName(entry.name) : entry.name;
+    }
+
     function makeCard(item) {
         const { kind, entry } = item;
         const card = el("div", "fbnodes-browser-card");
@@ -725,7 +730,7 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
         } else {
             thumb.append(iconFor(kind === "none" ? "none" : kind === "up" ? "up" : "folder"));
         }
-        const name = el("div", "name", kind === "up" ? (options.showUpTile ? "Back" : "Up") : entry.name);
+        const name = el("div", "name", kind === "up" ? (options.showUpTile ? "Back" : "Up") : itemLabel(item));
         name.title = entry.path || "";
         if (options.thumbnailRatio) {
             // Size all tiles alike, including folders and navigation cards.
@@ -748,7 +753,7 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
         } else {
             thumb.append(iconFor(kind === "none" ? "none" : kind === "up" ? "up" : "folder"));
         }
-        const name = el("span", "name", kind === "up" ? ".." : entry.name);
+        const name = el("span", "name", kind === "up" ? ".." : itemLabel(item));
         name.title = entry.path || "";
         const isFile = kind === "file";
         row.append(

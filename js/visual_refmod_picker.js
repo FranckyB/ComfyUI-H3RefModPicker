@@ -268,6 +268,7 @@ async function openBrowser(node) {
         selectedAbsPath: value ? resolveFromRoot(value, fb.root) : "",
         onSelectNone: () => pick(node, null),
         showUpTile: true,
+        formatFileName: name => name.replace(/\.safetensors$/i, ""),
         thumbnailRatio: PORTRAIT_RATIO,
         thumbnailWidths: { grid: 180, icon: 110 },
         places: [{ label: "RefMods", title: "The models/refmods folder", path: refmodsRoot }],

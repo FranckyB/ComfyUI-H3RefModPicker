@@ -100,6 +100,8 @@ test("browser none selection clears the RefMod and its preview metadata", async 
     };
     await context.openBrowser(node);
     assert.equal(browser[3].showUpTile, true);
+    assert.equal(browser[3].formatFileName("example.v2.SAFETENSORS"), "example.v2");
+    assert.equal(browser[3].formatFileName("example.safetensors.png"), "example.safetensors.png");
     assert.equal(browser[3].thumbnailRatio, "2 / 3");
     assert.deepEqual({ ...browser[3].thumbnailWidths }, { grid: 180, icon: 110 });
     browser[3].onSelectNone();
