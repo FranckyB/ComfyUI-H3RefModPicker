@@ -24,6 +24,8 @@
  *                                      by default the pack's own; null: no Custom button
  *     canDelete                        false: no "Delete file…" (a file that is more than
  *                                      one file on disk)
+ *     thumbnailWidths                 optional minimum card widths in pixels by view
+ *     thumbnailRatio                  optional CSS aspect ratio for grid and tile previews
  *     showUpTile                       show a Back tile in thumbnail views
  *     onSelectNone                     show a (none) entry that invokes this callback
  */
@@ -725,6 +727,12 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
         }
         const name = el("div", "name", kind === "up" ? (options.showUpTile ? "Back" : "Up") : entry.name);
         name.title = entry.path || "";
+        if (options.thumbnailRatio) {
+            // Size all tiles alike, including folders and navigation cards.
+            Object.assign(thumb.style, { width: "100%", height: "auto", aspectRatio: options.thumbnailRatio });
+            const image = thumb.querySelector("img");
+            if (image) Object.assign(image.style, { position: "absolute", inset: "0", objectFit: "cover", objectPosition: "center" });
+        }
         card.append(thumb, name);
         return card;
     }
@@ -792,6 +800,8 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
         stopAudio();
         const list = state.view === "list";
         items.className = `fbnodes-browser-items ${state.view}`;
+        const width = options.thumbnailWidths?.[state.view];
+        items.style.gridTemplateColumns = width ? `repeat(auto-fill, minmax(${width}px, 1fr))` : "";
         items.replaceChildren();
         if (list) items.append(makeHeader());
         state.items = [];

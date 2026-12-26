@@ -22,7 +22,10 @@ import { findWidget, hideInputsInDef, suppressCorePreview } from "./fbui/widgets
 const NODE_NAME = "H3RefModVisualPicker";
 const NONE = "(none)";
 const MIN_WIDTH = 240;
+// Leaves approximately 196 × 294 for the portrait after sockets and controls.
+const DEFAULT_HEIGHT = 500;
 const STAGE_MIN_HEIGHT = 220;
+const PORTRAIT_RATIO = "2 / 3";
 
 const normalizeFsPath = (value) => String(value || "").trim().replace(/\\/g, "/").replace(/\/+/g, "/");
 const isAbsoluteFsPath = (value) => /^(?:[a-zA-Z]:\/|\/)/.test(normalizeFsPath(value));
@@ -53,7 +56,7 @@ function resolveFromRoot(path, root) {
 
 const hasVisual = (entry) => (entry?.paired_split ? true : typeof entry?.has_visual === "boolean" ? entry.has_visual : entry?.kind !== "audio");
 const hasAudio = (entry) => (entry?.paired_split ? true : typeof entry?.has_audio === "boolean" ? entry.has_audio : entry?.kind === "audio");
-const entryName = (entry) => String(entry?.name || basenameOf(entry?.path) || "");
+const entryName = (entry) => String(entry?.name || basenameOf(entry?.path) || "").replace(/\.safetensors$/i, "");
 
 const current = (node) => {
     const value = normalizeFsPath(findWidget(node, "mod_path")?.value);
@@ -265,6 +268,8 @@ async function openBrowser(node) {
         selectedAbsPath: value ? resolveFromRoot(value, fb.root) : "",
         onSelectNone: () => pick(node, null),
         showUpTile: true,
+        thumbnailRatio: PORTRAIT_RATIO,
+        thumbnailWidths: { grid: 180, icon: 110 },
         places: [{ label: "RefMods", title: "The models/refmods folder", path: refmodsRoot }],
         custom: null,
         canDelete: false,
@@ -323,6 +328,15 @@ function picturePanel(node) {
     const empty = el("div", "fbui-stage-empty");
     const img = el("img");
     img.draggable = false;
+    // Fit a centered portrait inside the resizable stage. Only crop the preview.
+    stage.style.containerType = "size";
+    Object.assign(img.style, {
+        width: `min(100%, 100cqh * ${PORTRAIT_RATIO})`,
+        height: `min(100%, 100cqw / (${PORTRAIT_RATIO}))`,
+        margin: "auto",
+        objectFit: "cover",
+        objectPosition: "center",
+    });
     stage.append(img, empty);
     stage.style.cursor = "pointer";
     stage.title = "Click to browse for a RefMod";
@@ -339,20 +353,15 @@ function picturePanel(node) {
     };
 }
 
-// The footnote: which RefMod, and the size of its picture.
+// Keep the full file path available on hover.
 function captionPanel(node) {
     const fb = node._fb;
     const caption = el("div", "fbui-caption");
     return {
         element: caption,
         sync() {
-            if (!fb.entry) {
-                caption.textContent = "—";
-                return;
-            }
-            const name = entryName(fb.entry);
-            caption.textContent = fb.picture ? `${name} · ${fb.picture.naturalWidth} × ${fb.picture.naturalHeight}` : name;
-            caption.title = fb.entry.path;
+            caption.textContent = entryName(fb.entry) || "—";
+            caption.title = fb.entry?.path || "";
         },
     };
 }
@@ -412,7 +421,7 @@ function setupNode(node) {
     // created, and configure does not call the widget callback.
     requestAnimationFrame(() => {
         if (!fb.configured) {
-            node.setSize([Math.max(MIN_WIDTH, node.size[0]), Math.max(480, node.size[1])]);
+            node.setSize([MIN_WIDTH, DEFAULT_HEIGHT]);
             restore();
         }
         refreshFromWidget(node);

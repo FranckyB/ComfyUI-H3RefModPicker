@@ -100,6 +100,8 @@ test("browser none selection clears the RefMod and its preview metadata", async 
     };
     await context.openBrowser(node);
     assert.equal(browser[3].showUpTile, true);
+    assert.equal(browser[3].thumbnailRatio, "2 / 3");
+    assert.deepEqual({ ...browser[3].thumbnailWidths }, { grid: 180, icon: 110 });
     browser[3].onSelectNone();
     assert.equal(node.widget.value, "");
     assert.equal(node._fb.entry, null);
@@ -295,4 +297,73 @@ test("old picker widgets_values restore numeric video and audio weights", () => 
     context.restoreWeights(current, { widgets_values: ["first.safetensors", 0.5, 0.25] });
     assert.equal(current.widgets[1].value, 0.5);
     assert.equal(current.widgets[2].value, 0.25);
+});
+
+test("picker centers a portrait crop and keeps the original preview source", () => {
+    const context = vm.createContext({
+        app: { registerExtension() {} },
+        el: () => ({
+            style: {}, addEventListener() {},
+            append(...children) { this.children = children; },
+            removeAttribute(key) { delete this[key]; },
+        }),
+    });
+    vm.runInContext(source, context);
+    const node = { _fb: { picture: { src: "wide.png" } } };
+    const panel = context.picturePanel(node);
+    panel.sync();
+    const [image] = panel.element.children;
+    assert.equal(image.src, "wide.png");
+    assert.equal(image.style.objectFit, "cover");
+    assert.equal(image.style.objectPosition, "center");
+    assert.equal(image.style.margin, "auto");
+    assert.match(image.style.width, /2 \/ 3/);
+    node._fb.picture = null;
+    panel.sync();
+    assert.equal(image.hidden, true);
+    assert.equal(image.src, undefined);
+});
+
+test("picker caption shows only the RefMod name and keeps the original path on hover", () => {
+    const context = vm.createContext({ app: { registerExtension() {} }, el: () => ({}) });
+    vm.runInContext(source, context);
+    const path = "/refmods/character.v2_visual.safetensors";
+    const node = { _fb: {
+        entry: { name: "character.v2.SAFETENSORS", path },
+        picture: { naturalWidth: 512, naturalHeight: 768 },
+    } };
+    const panel = context.captionPanel(node);
+    panel.sync();
+    assert.equal(panel.element.textContent, "character.v2");
+    assert.equal(panel.element.title, path);
+    node._fb.entry = { path };
+    node._fb.picture = null;
+    panel.sync();
+    assert.equal(panel.element.textContent, "character.v2_visual");
+    node._fb.entry = null;
+    panel.sync();
+    assert.equal(panel.element.textContent, "—");
+    assert.equal(panel.element.title, "");
+});
+
+test("portrait sizing applies only to newly created pickers", () => {
+    let frame;
+    const context = vm.createContext({
+        app: { registerExtension() {} },
+        mountCard: () => ({ root: { addEventListener() {} } }),
+        chainCallback(target, key, callback) { target[key] = callback; },
+        findWidget: () => ({ value: "" }),
+        suppressCorePreview() {},
+        requestAnimationFrame(callback) { frame = callback; },
+        CAPTION_HEIGHT: 24,
+    });
+    vm.runInContext(source + "\nopenFolder = () => {};", context);
+    for (const saved of [false, true]) {
+        const node = { size: [270, 480], setSize(size) { this.size = Array.from(size); } };
+        context.setupNode(node);
+        const initialize = frame;
+        if (saved) node.onConfigure({});
+        initialize();
+        assert.deepEqual(node.size, saved ? [270, 480] : [240, 500]);
+    }
 });
