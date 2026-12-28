@@ -10,7 +10,7 @@ Maintain identical `AGENTS.md` files. Edit the FBnodes copy and copy it separate
 
 Work and verify **only in ComfyUI-Dev**. Never inspect, run or modify the separate ComfyUI checkout. Start with `git status -sb`, `git log -1 --oneline` and `PROGRESS.md` where present. After substantive work, update existing handoffs with decisions, cross-repository changes, automated results, live generation results and outstanding checks.
 
-Run `python main.py` from the ComfyUI-Dev root in its environment. Restart after Python edits and refresh after JavaScript edits.
+From the ComfyUI-Dev root, use `./Launch.sh` or run `python main.py --port 8190` in its environment. Use port 8190 for live checks. Restart after Python edits and refresh after JavaScript edits.
 
 ## Structure and Style
 
