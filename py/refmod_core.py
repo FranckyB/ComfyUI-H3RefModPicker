@@ -191,6 +191,14 @@ def _standalone_audio_member_meta(meta: Dict) -> Dict:
 
 
 def load_refmods_from_file(path_no_ext: str, device: str = "cpu") -> List["H3RefMod"]:
+    mods = _read_refmod_members(path_no_ext, device)
+    for index, mod in enumerate(mods):
+        mod.refmod_stem = path_no_ext
+        mod.refmod_member = index
+    return mods
+
+
+def _read_refmod_members(path_no_ext, device):
     meta = read_refmod_meta(path_no_ext)
     if not isinstance(meta, dict):
         raise ValueError(
@@ -260,6 +268,9 @@ def save_refmod_bundle(path_no_ext: str, name: str, mods: List["H3RefMod"]) -> s
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+    for index, mod in enumerate(unique):
+        mod.refmod_stem = path_no_ext
+        mod.refmod_member = index
     return destination
 
 
@@ -906,6 +917,8 @@ class H3RefMod:
             tensors["audio_latent"] = self.audio_latent.contiguous()
         save_file(tensors, path_no_ext + ".safetensors",
                   metadata={META_KEY: json.dumps(meta)})
+        self.refmod_stem = path_no_ext
+        self.refmod_member = 0
         return path_no_ext + ".safetensors"
 
     @classmethod

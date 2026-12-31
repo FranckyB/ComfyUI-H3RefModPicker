@@ -17,19 +17,24 @@
  *     filterTypeOptions, defaultFilter the Type filter's choices and its default
  *     showListKindSelector             the Type filter offers All / Audio / Video
  *     multiSelect, onMultiSelect([{ value, meta }])
- *     selectFolder                     browse folders and select the current folder
+ *                                      Shift-click adds a visible range; drag paints
+ *                                      selection (or deselection from a picked file)
+ *                                      LoRA double-click adds the file and submits the selection
+ *     saveDestination                  { filename, extension, onSelect(path, meta) }:
+ *                                      choose a folder/name, without writing a file
  *     places                           quick folders instead of Input / Output:
  *                                      [{ label, title, path() }] (path may be async)
  *     custom                           the Custom folder: { get(), set(path), message };
  *                                      by default the pack's own; null: no Custom button
  *     canDelete                        false: no "Delete file…" (a file that is more than
  *                                      one file on disk)
+ *     videoPreviews                    request matching image or video sidecars
  *     thumbnailWidths                 optional minimum card widths in pixels by view
  *     formatFileName                 optional file label formatter for cards and rows
- *     videoPreviews                   play video sidecars on hover
  *     thumbnailRatio                  optional CSS aspect ratio for grid and tile previews
  *     showUpTile                       show a Back tile in thumbnail views
- *     onSelectNone                     show a (none) entry that invokes this callback
+ *     onSelectNone, onSelectBlank      show special entries invoking these callbacks
+ *     selectedSpecial                  "none" | "blank": highlight a special entry
  */
 
 import { api } from "../../scripts/api.js";
@@ -145,8 +150,9 @@ function rootPaths(roots) {
     return { input: byId("input", 0), output: byId("output", 1) };
 }
 
-async function fetchListing(path, kind) {
+async function fetchListing(path, kind, videoPreviews) {
     const params = new URLSearchParams();
+    if (videoPreviews) params.set("previews", "1");
     if (path) params.set("path", path);
     if (kind) params.set("kind", kind);
     const response = await api.fetchApi(`${BROWSER_ROUTES.list}?${params}`);
@@ -405,9 +411,12 @@ function trapHistoryButtons(onPress) {
 }
 
 export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, options = {}) {
-    ensureBrowserCss();
     const multi = options.multiSelect === true;
-    const selectFolder = options.selectFolder === true;
+    const saving = options.saveDestination;
+    if (saving && (multi || typeof saving.onSelect !== "function")) {
+        throw new Error("Save destination requires onSelect and cannot be combined with multiSelect");
+    }
+    ensureBrowserCss();
     const allowed = Array.isArray(options.allowedTypes) && options.allowedTypes.length
         ? options.allowedTypes.map((type) => String(type).toLowerCase())
         : null;
@@ -417,6 +426,7 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
         .filter((type, index, list) => FILTER_LABELS[type] && list.indexOf(type) === index);
 
     let current = isAbsolute(options.selectedAbsPath) ? options.selectedAbsPath : currentFile || "";
+    const selectedSpecial = options.selectedSpecial || (!current && options.onSelectNone ? "none" : "");
     const state = {
         dir: options.initialPath || (isAbsolute(current) ? parentOf(current) : ""),
         parent: null,
@@ -432,6 +442,7 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
         cursor: null,
         cameFrom: "",
         picked: new Map(), // multiSelect: path -> meta
+        anchor: null,
         down: [], // folders left by going up, newest last (Forward side button)
         firstLoad: true,
         request: 0,
@@ -508,14 +519,14 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
         } })),
         ...(custom ? [customButton] : []),
         pathField,
-        ...(state.kind === "lora" || selectFolder ? [] : [button("Regenerate cache", { icon: ICONS.film, title: "Rebuild every video thumbnail", onClick: () => { clearThumbCache(); load(); } })]),
+        ...(state.kind === "lora" ? [] : [button("Regenerate cache", { icon: ICONS.film, title: "Rebuild every video thumbnail", onClick: () => { clearThumbCache(); load(); } })]),
     );
 
     // ---- toolbar: what
     const searchField = el("input", "fbui-text");
     searchField.type = "text";
     searchField.spellcheck = false;
-    searchField.placeholder = selectFolder ? "Search folders…" : "Search files…";
+    searchField.placeholder = "Search files…";
     const clearSearch = button("", { icon: ICONS.close, small: true, title: "Clear search", onClick: () => {
         searchField.value = "";
         state.search = "";
@@ -560,39 +571,62 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
         button("", { icon: ICONS.chevronUp, title: "Previous folder beside this one (Ctrl+↑)", onClick: () => goSibling(-1) }),
         button("", { icon: ICONS.chevronDown, title: "Next folder beside this one (Ctrl+↓)", onClick: () => goSibling(1) }),
         search,
-        ...(selectFolder ? [] : [typeSelect]),
+        typeSelect,
         viewSwitch,
     );
 
     const items = el("div", "fbnodes-browser-items");
+    let painting = null;
+    let suppressClick = false;
+    if (multi) {
+        items.style.userSelect = "none";
+        items.addEventListener("pointerdown", () => { suppressClick = false; }, true);
+        items.addEventListener("click", (event) => {
+            if (!suppressClick || event.detail === 0) return;
+            suppressClick = false;
+            event.preventDefault();
+            event.stopPropagation();
+        }, true);
+        items.addEventListener("dragstart", (event) => event.preventDefault());
+    }
 
     // ---- footer (multiSelect)
     let footer = null;
     let countLabel = null;
     let addButton = null;
-    let selectButton = null;
-    if (selectFolder) {
-        selectButton = button("Select folder", { primary: true, onClick: () => {
-            onFileSelect(state.dir, { absPath: state.dir, dir: state.dir, roots: { ...state.roots } });
-            modal.close();
-        } });
-        selectButton.disabled = true;
-        footer = [button("Cancel", { onClick: () => modal.close() }), selectButton];
-    } else if (multi) {
+    let filenameField = null;
+    let destinationButton = null;
+    if (multi) {
         countLabel = el("span", "count");
         addButton = button("Add selected", { primary: true, onClick: () => addPicked() });
         footer = [countLabel, button("Cancel", { onClick: () => modal.close() }), addButton];
     }
+    if (saving) {
+        filenameField = el("input", "fbui-text");
+        filenameField.placeholder = "Filename";
+        filenameField.title = "Filename in the folder shown above";
+        filenameField.value = saving.filename || "";
+        filenameField.style.flex = "1";
+        filenameField.addEventListener("keydown", (event) => {
+            if (event.key !== "Enter") return;
+            event.preventDefault();
+            chooseDestination();
+        });
+        destinationButton = button("Use destination", { primary: true, onClick: () => chooseDestination() });
+        destinationButton.disabled = true;
+        footer = [filenameField, button("Cancel", { onClick: () => modal.close() }), destinationButton];
+    }
 
     const modal = openModal({
-        title: selectFolder ? "Select a folder" : multi ? "Select files" : "Select a file",
+        title: saving ? "Choose save destination" : multi ? "Select files" : "Select a file",
         body: [whereBar, whatBar, items],
         footer,
         width: "min(1304px, 95vw)",
         height: "min(1185px, 92vh)",
         onClose: () => {
-            stopPreviews();
+            stopPainting();
             stopAudio();
+            stopPreviews();
             document.removeEventListener("keydown", onKey, true);
             for (const type of sideButtonEvents) window.removeEventListener(type, onSideButton, true);
             releaseHistory();
@@ -648,23 +682,110 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
         modal.close();
     }
 
+    function chooseDestination() {
+        let name = filenameField.value.trim();
+        if (!name || name === "." || name === ".." || /[\\/<>:"|?*\x00-\x1f]/.test(name) || /[. ]$/.test(name)) {
+            toast("Enter a valid filename, not a path.", { severity: "warn" });
+            return;
+        }
+        const extension = saving.extension || "";
+        if (extension && !name.toLowerCase().endsWith(extension.toLowerCase())) name += extension;
+        if (destinationButton.disabled || !state.dir) {
+            toast("Open a valid destination folder first.", { severity: "warn" });
+            return;
+        }
+        const path = joinPath(state.dir, name);
+        saving.onSelect(path, { ...metaFor(path), filename: name });
+        modal.close();
+    }
+
     function isPicked(path) {
         return multi ? state.picked.has(path) : samePath(path, current);
+    }
+
+    function setPicked(item, selected) {
+        const path = item.entry.path;
+        if (selected) {
+            if (!state.picked.has(path)) state.picked.set(path, metaFor(path));
+        } else state.picked.delete(path);
+        item.element.classList.toggle("selected", selected);
+    }
+
+    function selectRange(item) {
+        const visible = state.items.filter((other) => other.kind === "file" && !other.element.hidden);
+        let start = visible.findIndex((other) => other.entry.path === state.anchor);
+        const end = visible.indexOf(item);
+        if (start < 0) {
+            start = end;
+            state.anchor = item.entry.path;
+        }
+        for (const other of visible.slice(Math.min(start, end), Math.max(start, end) + 1)) setPicked(other, true);
+        updateCount();
+    }
+
+    function stopPainting(event) {
+        if (!painting || (event?.pointerId != null && event.pointerId !== painting.pointerId)) return;
+        painting = null;
+        document.removeEventListener("pointermove", paintOver, true);
+        document.removeEventListener("pointerup", stopPainting, true);
+        document.removeEventListener("pointercancel", stopPainting, true);
+        window.removeEventListener("blur", stopPainting);
+    }
+
+    function paintItem(event, item) {
+        if (!painting || event.pointerId !== painting.pointerId) return;
+        if (!(event.buttons & 1) || !modal.isTop()) return stopPainting();
+        if (item.kind !== "file" || item.element.hidden) return;
+        setPicked(item, painting.selected);
+        setCursor(item);
+        updateCount();
+    }
+
+    function paintOver(event) {
+        if (!painting || event.pointerId !== painting.pointerId) return;
+        if (!(event.buttons & 1) || !modal.isTop()) return stopPainting();
+        const target = document.elementFromPoint(event.clientX, event.clientY);
+        const item = state.items.find((other) => other.element.contains(target));
+        if (item) paintItem(event, item);
+    }
+
+    function startPainting(event, item) {
+        if (event.button !== 0 || event.isPrimary === false || !modal.isTop()) return;
+        stopPainting();
+        event.preventDefault();
+        suppressClick = true;
+        setCursor(item);
+        const selected = event.shiftKey || !state.picked.has(item.entry.path);
+        if (event.shiftKey) selectRange(item);
+        else {
+            state.anchor = item.entry.path;
+            setPicked(item, selected);
+            updateCount();
+        }
+        painting = { pointerId: event.pointerId, selected };
+        document.addEventListener("pointermove", paintOver, true);
+        document.addEventListener("pointerup", stopPainting, true);
+        document.addEventListener("pointercancel", stopPainting, true);
+        window.addEventListener("blur", stopPainting);
     }
 
     function openItem(item) {
         if (item.kind === "dir") return go(item.entry.path);
         if (item.kind === "up") return goUp();
-        if (item.kind === "none") {
-            options.onSelectNone();
+        if (item.kind === "none" || item.kind === "blank") {
+            const callback = item.kind === "none" ? options.onSelectNone : options.onSelectBlank;
+            callback({ dir: state.dir, roots: { ...state.roots } });
             modal.close();
             return;
         }
         const path = item.entry.path;
+        if (saving) {
+            filenameField.value = item.entry.name;
+            return;
+        }
         if (multi) {
-            if (state.picked.has(path)) state.picked.delete(path);
-            else state.picked.set(path, metaFor(path));
-            item.element.classList.toggle("selected", state.picked.has(path));
+            state.anchor = path;
+            setPicked(item, !state.picked.has(path));
             updateCount();
             return;
         }
@@ -741,14 +862,16 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
         if (kind === "file") {
             if (options.videoPreviews && entry.preview && fileType(entry.preview) === "video") {
                 showImage(thumb, previewFrameUrl(entry.preview, 360));
-                item.disposePreview = playOnHover(thumb, entry.preview, { objectFit: "cover" });
+                // Match the still: only fixed-ratio picker tiles crop the frame.
+                const objectFit = options.thumbnailRatio ? "cover" : "contain";
+                item.disposePreview = playOnHover(thumb, entry.preview, { objectFit });
             } else {
                 fillThumb(thumb, entry);
             }
             const time = (entry.type === "video" || entry.type === "audio") && formatDuration(entry.duration);
             if (time) thumb.append(el("span", "chip-time", time));
             if (entry.type === "video") playOnHover(thumb, entry.path);
-        } else {
+        } else if (kind !== "blank") {
             thumb.append(iconFor(kind === "none" ? "none" : kind === "up" ? "up" : "folder"));
         }
         const name = el("div", "name", kind === "up" ? (options.showUpTile ? "Back" : "Up") : itemLabel(item));
@@ -771,7 +894,7 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
             if (entry.type === "image") showImage(thumb, mediaFileUrl(entry.path));
             else if (entry.type === "video") showVideoThumb(thumb, entry.path);
             else thumb.append(iconFor(entry.type));
-        } else {
+        } else if (kind !== "blank") {
             thumb.append(iconFor(kind === "none" ? "none" : kind === "up" ? "up" : "folder"));
         }
         const name = el("span", "name", kind === "up" ? ".." : itemLabel(item));
@@ -780,7 +903,7 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
         row.append(
             thumb,
             name,
-            el("span", "", isFile ? TYPE_LABELS[entry.type] : kind === "up" ? "Parent" : kind === "none" ? "None" : "Folder"),
+            el("span", "", isFile ? TYPE_LABELS[entry.type] : kind === "up" ? "Parent" : kind === "none" ? "None" : kind === "blank" ? "Blank" : "Folder"),
             el("span", "", isFile ? fileDetails(entry) : "—"),
             el("span", "size", isFile ? formatSize(entry.size) : "—"),
             el("span", "", isFile ? formatDate(entry.modified) : "—"),
@@ -827,14 +950,17 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
     }
 
     function render() {
-        stopPreviews();
+        stopPainting();
         stopAudio();
         const list = state.view === "list";
         items.className = `fbnodes-browser-items ${state.view}`;
-        const width = options.thumbnailWidths?.[state.view];
-        items.style.gridTemplateColumns = width ? `repeat(auto-fill, minmax(${width}px, 1fr))` : "";
+        if (options.thumbnailWidths) {
+            const width = options.thumbnailWidths[state.view];
+            items.style.gridTemplateColumns = width ? `repeat(auto-fill, minmax(${width}px, 1fr))` : "";
+        }
         items.replaceChildren();
         if (list) items.append(makeHeader());
+        stopPreviews();
         state.items = [];
         const add = (item) => {
             item.element = list ? makeRow(item) : makeCard(item);
@@ -843,7 +969,8 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
             items.append(item.element);
         };
         if (state.parent && (list || options.showUpTile)) add({ kind: "up", entry: { path: state.parent, name: ".." } });
-        if (!multi && !selectFolder && typeof options.onSelectNone === "function") add({ kind: "none", entry: { name: "(none)" } });
+        if (!multi && !saving && typeof options.onSelectNone === "function") add({ kind: "none", entry: { name: "(none)" } });
+        if (!multi && !saving && typeof options.onSelectBlank === "function") add({ kind: "blank", entry: { name: "(blank)" } });
         for (const dir of state.dirs) add({ kind: "dir", entry: dir });
         for (const file of [...state.files].sort(compareFiles)) add({ kind: "file", entry: file });
         applyFilter();
@@ -852,19 +979,32 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
     function wire(item) {
         const element = item.element;
         if (item.kind === "dir" && samePath(item.entry.path, state.cameFrom)) element.classList.add("came-from");
-        if (item.kind === "none") element.classList.toggle("selected", !current);
+        if (item.kind === "none" || item.kind === "blank") element.classList.toggle("selected", item.kind === selectedSpecial);
         if (item.kind !== "file") {
             element.addEventListener("click", () => openItem(item));
             return;
         }
         element.classList.toggle("selected", isPicked(item.entry.path));
-        element.addEventListener("click", () => {
+        if (multi) {
+            element.addEventListener("pointerdown", (event) => startPainting(event, item));
+            element.addEventListener("pointerenter", (event) => paintItem(event, item));
+        }
+        element.addEventListener("click", (event) => {
             setCursor(item);
-            if (item.entry.type === "audio" && !multi) toggleAudio(item);
+            if (multi && event.shiftKey) return selectRange(item);
+            if (item.entry.type === "audio" && !multi && !saving) toggleAudio(item);
             else openItem(item);
         });
+        if (multi && state.kind === "lora") {
+            element.addEventListener("dblclick", (event) => {
+                event.preventDefault();
+                stopPainting();
+                setPicked(item, true);
+                addPicked();
+            });
+        }
         // Audio plays on a click, so a double click is what picks it.
-        if (item.entry.type === "audio" && !multi) {
+        if (item.entry.type === "audio" && !multi && !saving) {
             element.addEventListener("dblclick", (event) => {
                 event.preventDefault();
                 openItem(item);
@@ -878,15 +1018,11 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
     }
 
     function applyFilter() {
+        stopPainting();
         clearSearch.hidden = !state.search;
         const needle = state.search.toLowerCase();
         let shown = 0;
         for (const item of state.items) {
-            if (item.kind === "dir" && selectFolder) {
-                item.element.hidden = Boolean(needle) && !item.entry.name.toLowerCase().includes(needle);
-                if (!item.element.hidden) shown += 1;
-                continue;
-            }
             if (item.kind !== "file") continue;
             const type = item.entry.type;
             const visible = (!needle || item.entry.name.toLowerCase().includes(needle))
@@ -896,11 +1032,8 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
             if (visible) shown += 1;
         }
         items.querySelector(".fbnodes-browser-empty")?.remove();
-        if (!shown && (selectFolder || !state.dirs.length)) {
-            const message = selectFolder
-                ? (state.dirs.length ? "No folders match the search" : "This folder has no subfolders")
-                : (state.files.length ? "No files match the search or filter" : "This folder has no files to show");
-            items.append(el("div", "fbnodes-browser-empty", message));
+        if (!shown && !state.dirs.length) {
+            items.append(el("div", "fbnodes-browser-empty", state.files.length ? "No files match the search or filter" : "This folder has no files to show"));
         }
         if (state.cursor?.element.hidden) setCursor(null);
     }
@@ -915,18 +1048,21 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
 
     // ---- loading a folder
     async function load() {
+        if (destinationButton) destinationButton.disabled = true;
+        stopPainting();
+        state.anchor = null;
         stopPreviews();
+        state.items = [];
         const request = ++state.request;
-        if (selectButton) selectButton.disabled = true;
         items.className = `fbnodes-browser-items ${state.view}`;
         items.replaceChildren(el("div", "fbnodes-browser-empty", "Loading…"));
         try {
-            let data = await fetchListing(state.dir, state.kind);
+            let data = await fetchListing(state.dir, state.kind, options.videoPreviews);
             if (data.mode === "roots") {
                 state.roots = rootPaths(data.roots);
                 state.dir = (sourceFolder === "output" && state.roots.output) || state.roots.input || state.roots.output;
                 if (!state.dir) throw new Error("No folders available");
-                data = await fetchListing(state.dir, state.kind);
+                data = await fetchListing(state.dir, state.kind, options.videoPreviews);
             }
             if (request !== state.request) return;
             state.dir = data.current_path || state.dir;
@@ -937,12 +1073,9 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
             state.firstLoad = false;
         } catch (error) {
             if (request !== state.request) return;
-            // A remembered folder that no longer exists opens the default root instead.
+            // A remembered folder that no longer exists opens the input folder instead.
             if (state.firstLoad) {
                 state.firstLoad = false;
-                if (selectFolder && state.dir) {
-                    toast(`Could not open folder: ${error.message}`, { severity: "warn" });
-                }
                 state.dir = "";
                 return load();
             }
@@ -950,8 +1083,8 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
             return;
         }
         if (document.activeElement !== pathField) pathField.value = state.dir;
-        if (selectButton) selectButton.disabled = false;
         render();
+        if (destinationButton) destinationButton.disabled = false;
         revealCurrent();
     }
 
@@ -995,7 +1128,7 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
 
     // Scroll to the file the node holds, or to the folder we just came up from.
     function revealCurrent() {
-        const target = state.items.find((item) => item.kind === "none" && !current)
+        const target = state.items.find((item) => item.kind === selectedSpecial)
             ?? state.items.find((item) => item.kind === "file" && samePath(item.entry.path, current))
             ?? state.items.find((item) => item.kind === "dir" && samePath(item.entry.path, state.cameFrom));
         if (!target) return;
@@ -1073,7 +1206,8 @@ export function createFileBrowserModal(currentFile, onFileSelect, sourceFolder, 
             event.preventDefault();
             event.stopPropagation();
             // With files picked, Enter adds them; otherwise it opens what the cursor is on.
-            if (multi && state.picked.size) addPicked();
+            if (saving && state.cursor?.kind !== "dir" && state.cursor?.kind !== "up") chooseDestination();
+            else if (multi && state.picked.size) addPicked();
             else if (state.cursor) openItem(state.cursor);
         } else if (event.key === "Backspace") {
             event.preventDefault();

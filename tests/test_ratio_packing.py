@@ -42,6 +42,25 @@ class PackingTests(unittest.TestCase):
             cls.core = refmod_core
             cls.layout = PackedLayout
 
+    def test_recipe_metadata_describes_paired_and_bundled_mods_without_tensors(self):
+        from picker_test.nodes import refmod_loader
+
+        files = {"actor": "/mods/actor", "voice": "/mods/voice"}
+        metadata = {"/mods/actor": {"kind": "bundle", "_format_version": 5, "members": [
+            {"kind": "image", "name": "face"}, {"kind": "video", "name": "motion"}]},
+            "/mods/voice": {"kind": "audio", "name": "voice"}}
+        with patch.object(refmod_loader, "_refresh_mod_lookup", return_value=files), \
+             patch.object(refmod_loader, "read_refmod_meta", side_effect=metadata.get), \
+             patch.object(refmod_loader, "paired_mod_path", return_value="/mods/voice.safetensors"), \
+             patch.object(refmod_loader, "_load_mods", side_effect=AssertionError("loaded tensors")):
+            read = refmod_loader.H3RefModLoader.recipe_metadata
+            self.assertEqual(read("/unknown"), [])
+            rows = read("actor")
+            self.assertEqual([(r["path"], r["member"], r["kind"]) for r in rows],
+                             [("actor", 0, "image"), ("actor", 1, "video"), ("voice", 0, "audio")])
+            metadata["/mods/actor"] = {"name": "actor", "kind": "video", "ref_audio_t": 3}
+            self.assertEqual([(r["member"], r["kind"]) for r in read("actor")], [(0, "video"), (1, "audio")])
+
     def test_prompt_hint_preserves_distinct_concepts_and_descriptions(self):
         from picker_test.py.refmod_common import _prompt_hint
 
@@ -107,6 +126,8 @@ class PackingTests(unittest.TestCase):
                         packing=packing, include_images=True, max_tokens=3000)
                     self.assertLessEqual(sum(m.token_count for m, _ in rows), 3000)
                     mods = self.core.load_refmods_from_file(str(Path(folder) / packing))
+                    self.assertEqual([m.refmod_member for m in mods], list(range(len(mods))))
+                    self.assertTrue(all(m.refmod_stem == str(Path(folder) / packing) for m in mods))
                     self.assertEqual([len(m.enc_frames) for m in mods], [m.latent_t for m in mods])
                     original = [[None, {}]]
                     out = self.apply.execute(original, [(m, 1.0) for m in mods], strength=0.7)

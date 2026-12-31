@@ -23,7 +23,7 @@ from ..py.refmod_browser import (
 )
 from ..py.refmod_core import H3RefMod, load_refmods_from_file
 from ..py.refmod_common import _prompt_hint
-from .refmod_loader import _MAX_WEIGHT, _append_weighted_mod, _weight_display
+from .refmod_loader import _MAX_WEIGHT, _find_mod_path, _append_weighted_mod, _weight_display
 
 _VISUAL_MOD_CACHE: Dict[str, Tuple[H3RefMod, ...]] = {}
 _VISUAL_MOD_CACHE_MAX = 24
@@ -187,6 +187,29 @@ async def refmod_file_browser_list(request):
         return server.web.json_response({"ok": False, "error": str(exc)}, status=404)
     except Exception as exc:
         return server.web.json_response({"ok": False, "error": str(exc)}, status=500)
+
+
+def _recipe_thumbnail(name: str) -> bytes:
+    # Resolve the same portable name used for loading, including duplicate roots.
+    stem = _find_mod_path(name)
+    preview = _find_preview(stem)
+    if not preview or not preview.lower().endswith(PREVIEW_EXTS):
+        raise FileNotFoundError(name)
+    with Image.open(safe_file_path(preview)) as source:
+        source.thumbnail((360, 480))
+        image = ImageOps.exif_transpose(source)
+        buf = io.BytesIO()
+        image.convert("RGBA").save(buf, format="PNG")
+        return buf.getvalue()
+
+
+@server.PromptServer.instance.routes.get("/h3refmods/refmod-browser/thumbnail")
+async def refmod_thumbnail(request):
+    try:
+        data = await asyncio.to_thread(_recipe_thumbnail, request.query.get("name", ""))
+    except (OSError, ValueError):
+        return server.web.Response(status=404)
+    return server.web.Response(body=data, content_type="image/png", headers={"Cache-Control": "private, max-age=60"})
 
 
 @server.PromptServer.instance.routes.get("/h3refmods/refmod-browser/file")

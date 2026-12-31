@@ -239,6 +239,42 @@ def _weight_display(weight: float) -> str:
 class H3RefModLoader:
     """Load one RefMod and append it to an existing bundle."""
 
+    @staticmethod
+    def recipe_files():
+        """Map portable loader names to their file stems, including duplicate roots."""
+        return dict(_refresh_mod_lookup())
+
+    @staticmethod
+    def recipe_metadata(name):
+        """Describe a picker selection, including paired audio, without loading tensors."""
+        from ..py.refmod_core import refmod_bundle_members, _standalone_audio_member_meta
+
+        files = _refresh_mod_lookup()
+        if name not in files:
+            return []
+        rows = []
+        for key in (name, _paired_audio_name(name, files)):
+            if key is None:
+                continue
+            meta = read_refmod_meta(files[key])
+            if not meta:
+                continue
+            if meta["kind"] == "bundle":
+                members = refmod_bundle_members(meta)
+            else:
+                members = [meta]
+                if meta["kind"] != "audio" and refmod_capabilities(meta)["has_audio"]:
+                    members.append(_standalone_audio_member_meta(meta))
+            for index, member in enumerate(members):
+                rows.append({"path": key, "member": index, "kind": member["kind"],
+                             "name": member.get("name") or key})
+        return rows
+
+    @staticmethod
+    def recipe_members(name):
+        """Read one registered file without automatically appending paired audio."""
+        return _load_mods(name)
+
     @classmethod
     def INPUT_TYPES(cls):
         return {
