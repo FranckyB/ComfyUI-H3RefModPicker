@@ -163,12 +163,15 @@ export function openMenu(x, y, items, { source = null } = {}) {
 export function openViewer(items, index = 0, { step = null, source = null } = {}) {
   ensureKitCss();
   if (!items.length) return;
-  const root = el("div", "fbui-viewer");
+  // Use the browser's top layer so raised canvas widgets cannot cover the media.
+  const root = el("dialog", "fbui-viewer");
   themePackElement(root, source);
   const stage = el("div", "stage");
   const name = el("div", "name");
   const where = el("div", "where");
   const close = () => {
+    if (!root.isConnected) return;
+    root.close();
     root.remove();
     stack.splice(stack.indexOf(close), 1);
     document.removeEventListener("keydown", onKey, true);
@@ -228,7 +231,12 @@ export function openViewer(items, index = 0, { step = null, source = null } = {}
   });
   prev.hidden = next.hidden = !step && items.length < 2;
   root.append(stage, name, where, shut, prev, next);
+  root.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    close();
+  });
   document.body.append(root);
+  root.showModal();
   document.addEventListener("keydown", onKey, true);
   stack.push(close);
   show(index);

@@ -9,7 +9,7 @@ import torch
 import torch.nn.functional as functional
 from comfy_api.latest import io
 
-REFERENCE_TYPE = "H3_REFMOD_REFERENCES"
+from .h3_references import REFERENCE_TYPE
 
 
 def _mod_rows(mods):
@@ -106,52 +106,6 @@ def _visual_item(mod, frames, times, strength, stack_pictures, visual_kind=None)
     else:
         shown = frames.shape[0]
     return {"type": "video", "data": frames, "timestamps": times}, shown
-
-
-class H3RefModReferences(io.ComfyNode):
-    @classmethod
-    def define_schema(cls):
-        return io.Schema(
-            node_id="H3RefModReferences",
-            display_name="Collect H3 References",
-            category="H3RefModPicker",
-            inputs=[
-                io.Custom(REFERENCE_TYPE).Input("references", optional=True,
-                    tooltip="Optional references from another collector."),
-                io.Autogrow.Input("ref_images", optional=True, template=io.Autogrow.TemplatePrefix(
-                    input=io.Image.Input("ref_image"), prefix="ref_image_", min=0, max=9)),
-                io.Autogrow.Input("ref_videos", optional=True, template=io.Autogrow.TemplatePrefix(
-                    input=io.Image.Input("ref_video", tooltip="Video frame batch at 24 fps."),
-                    prefix="ref_video_", min=0, max=3)),
-                io.Autogrow.Input("ref_video_audios", optional=True, template=io.Autogrow.TemplatePrefix(
-                    input=io.Audio.Input("ref_video_audio", tooltip="Soundtrack for the same-numbered video input."),
-                    prefix="ref_video_audio_", min=0, max=3)),
-                io.Autogrow.Input("ref_audios", optional=True, template=io.Autogrow.TemplatePrefix(
-                    input=io.Audio.Input("ref_audio"), prefix="ref_audio_", min=0, max=3)),
-            ],
-            outputs=[io.Custom(REFERENCE_TYPE).Output("references")],
-        )
-
-    @classmethod
-    def execute(cls, references=None, ref_images=None, ref_videos=None,
-                ref_video_audios=None, ref_audios=None):
-        entries = list(references or [])
-        for name, image in (ref_images or {}).items():
-            if image is not None:
-                entries.append({"kind": "image", "data": image, "name": name})
-        videos = ref_videos or {}
-        soundtracks = ref_video_audios or {}
-        for name, soundtrack in soundtracks.items():
-            if soundtrack is not None and videos.get("ref_video_" + name.rsplit("_", 1)[-1]) is None:
-                raise ValueError(f"{name} needs its same-numbered ref_video input; use ref_audio for standalone audio.")
-        for name, frames in videos.items():
-            if frames is not None:
-                entries.append({"kind": "video", "data": frames, "name": name,
-                                "audio": soundtracks.get("ref_video_audio_" + name.rsplit("_", 1)[-1])})
-        for name, audio in (ref_audios or {}).items():
-            if audio is not None:
-                entries.append({"kind": "audio", "data": audio, "name": name})
-        return io.NodeOutput(entries)
 
 
 class _ReferencePresentation:
@@ -284,10 +238,8 @@ class H3RefModsToVideo(io.ComfyNode):
 
 NODE_CLASS_MAPPINGS = {
     "H3RefModsToVideo": H3RefModsToVideo,
-    "H3RefModReferences": H3RefModReferences,
 }
 NODE_DISPLAY_NAME_MAPPINGS = {
     "H3RefModsToVideo": "MiniMax H3 RefMods to Video",
-    "H3RefModReferences": "Collect H3 References",
 }
 
