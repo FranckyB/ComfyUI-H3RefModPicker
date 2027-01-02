@@ -8,7 +8,7 @@
 // Bump once per release that changes the CSS below (against the last pushed
 // value, not per local edit). Two packs shipping the same version inject one
 // stylesheet; different versions both inject and the later wins.
-export const KIT_VERSION = 23;
+export const KIT_VERSION = 24;
 
 export const BASE_T = Object.freeze({
   brand: "#4299e1",          // the one accent: picked segment, switch on, focus ring
@@ -127,6 +127,7 @@ export function kitCss() {
 .fbui-section{height:${SECTION_HEIGHT}px;flex:none;display:flex;align-items:flex-end;gap:8px;color:${T.faint};font:600 10px/1 ${FONT};letter-spacing:.1em;text-transform:uppercase;user-select:none}
 .fbui-section::after{content:"";flex:1;height:1px;margin-bottom:4px;background:${T.rule}}
 .fbui-group{height:${GROUP_HEIGHT}px;flex:none;display:flex;align-items:center;gap:6px;padding:0 0 0 4px;color:${T.faint};font:600 10px/1 ${FONT};letter-spacing:.1em;text-transform:uppercase;pointer-events:auto}
+.fbui-group.nested{margin-inline-start:${ROW_GAP * 2}px}
 .fbui-group .toggle{flex:1;min-width:0;height:100%;display:flex;align-items:center;gap:6px;padding:0;border:none;border-radius:${RADIUS}px;background:transparent;color:inherit;font:inherit;letter-spacing:inherit;text-transform:inherit;cursor:pointer;text-align:left}
 .fbui-group .toggle:hover{color:${T.inkHover}}
 .fbui-group .glyph{display:inline-block;width:10px;transition:transform .12s}

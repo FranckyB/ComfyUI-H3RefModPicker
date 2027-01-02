@@ -11,10 +11,12 @@ export const isGroupHeader = (row) => row.group !== undefined && row.widget === 
 
 // Rows the current values leave visible. `open` maps a group to its state.
 export function visibleRows(rows, values, open = {}, node = null) {
+  const hiddenGroups = new Set();
   return rows.filter((row) => {
-    if (row.when && row.when(values, node) === false) return false;
-    if (isGroupHeader(row)) return true;
-    return !(row.inGroup && !open[row.inGroup]);
+    const parent = row.inGroup;
+    const shown = (!parent || (open[parent] && !hiddenGroups.has(parent))) && row.when?.(values, node) !== false;
+    if (!shown && isGroupHeader(row)) hiddenGroups.add(row.group);
+    return shown;
   });
 }
 

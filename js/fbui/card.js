@@ -22,6 +22,7 @@
 //       grow takes the node's spare height; a height function is read again
 //       on every refresh (a panel whose content wraps)
 //   { group: "more", label: "More", tools? }   later rows with group: "more" fold under it
+//       inGroup: name of an earlier parent header, if this is a nested group
 //       tools: (node, card) => ({ element, sync?(values) }) at the header's right
 // Options: minWidth, margin, first (place before the node's other DOM widgets).
 import { chainCallback, el, keepDomWidgetWidthAuto, keepKeyInField } from "./dom.js";
@@ -241,6 +242,7 @@ export function mountCard(node, { rows, minWidth = 280, first = false, margin = 
     if (isGroupHeader(row)) {
       currentGroup = row.group;
       const header = el("div", "fbui-group");
+      if (row.inGroup) header.classList.add("nested");
       const toggle = el("button", "toggle");
       toggle.type = "button";
       toggle.append(el("span", "glyph", "▸"), el("span", "", row.label ?? row.group));
@@ -393,10 +395,12 @@ export function mountCard(node, { rows, minWidth = 280, first = false, margin = 
       if (entry.header) card.rowTop.set(`group:${row.group}`, tops[index]);
     });
     for (const entry of card.entries) {
-      if (!entry.names || shownSet.has(entry.row) || !entry.row.inGroup) continue;
+      if (shownSet.has(entry.row) || !entry.row.inGroup) continue;
       const headerTop = card.rowTop.get(`group:${entry.row.inGroup}`);
       if (headerTop === undefined) continue;
-      for (const name of entry.names) {
+      // A folded subtree shares the nearest visible header's socket position.
+      if (entry.header) card.rowTop.set(`group:${entry.row.group}`, headerTop);
+      for (const name of entry.names ?? []) {
         card.rowTop.set(name, headerTop);
         card.rowSpan.set(name, GROUP_HEIGHT);
       }
